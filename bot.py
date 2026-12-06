@@ -2143,7 +2143,11 @@ def main():
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     st = load_store()
     save_store(st)                       # перевести старый файл настроек в формат с несколькими сетками
-    if st.get("api_key") and st.get("api_secret") and not (ON_SERVER and not APP_PASSWORD):
+    if os.environ.get("STOP_ALL") == "1":    # выключить бота: сохранённые сетки не поднимать и забыть автозапуск
+        for gid in list(st["grids"]):
+            set_autostart(False, gid)
+        print("STOP_ALL=1 — сетки после перезапуска не запускаю", flush=True)
+    elif st.get("api_key") and st.get("api_secret") and not (ON_SERVER and not APP_PASSWORD):
         for gid in sorted(st["grids"], key=int):
             cfg = grid_cfg(gid, st)
             if not cfg.get("was_running"):
