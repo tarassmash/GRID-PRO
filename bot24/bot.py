@@ -228,6 +228,7 @@ PUMP_SKIP = 1.5                # не брать монету, выросшую 
 CRYPTO_TYPES = {"", "innovation", "adventure"}   # без акций, металлов, нефти, форекса
 STABLES = {"USDC", "FDUSD", "TUSD", "DAI", "USDE", "USDD", "PYUSD", "BUSD", "EUR", "USDR", "USD1", "RLUSD", "XAUT", "PAXG"}
 PREFIX = "ss1"
+DAY_LOSS = Decimal("0.25")     # счёт потерял за день 25% — снять всё, закрыть всё, до конца суток (UTC) не торговать
 POLL = 4
 
 
@@ -488,10 +489,67 @@ class ShortBot:
             available -= margin
             free -= 1
 
+    # ---------- дневной лимит на весь счёт ----------
+    def day_guard(self, bal):
+        """True — лимит сработал: на счёте снимается и закрывается всё, включая чужое (другие боты, ручные)."""
+        if "_equity" not in bal:
+            return bool(self.st.get("locked"))     # биржа не отдала баланс — решение не меняем
+        equity, today = bal["_equity"], time.strftime("%Y-%m-%d", time.gmtime())
+        with self.lock:
+            if self.st.get("day") != today:
+                self.st.update(day=today, day_equity=str(equity), locked=False)
+                self.save()
+            base = Decimal(self.st["day_equity"])
+            if not self.st.get("locked") and base > 0 and equity <= base * (1 - DAY_LOSS):
+                self.st.update(locked=True, enabled=False)
+                self.save()
+                self.say(f"🛑 ДЕННИЙ ЛІМІТ: рахунок {equity:.2f} з {base:.2f} USDT. Знімаю всі заявки і закриваю все")
+        if self.st.get("locked"):
+            self.flatten()
+            return True
+        return False
+
+    def flatten(self):
+        """Повторяется каждую проверку до конца суток: что другие боты поставят заново, тоже снимается."""
+        failed = []
+        for body in ({"category": "linear", "settleCoin": "USDT"}, {"category": "linear", "settleCoin": "USDC"},
+                     {"category": "spot"}):
+            try:
+                self.api._req("POST", "/v5/order/cancel-all", body, True)
+            except BybitError as e:
+                failed.append(str(e))
+        for coin in ("USDT", "USDC"):
+            try:
+                rows = self.pages("/v5/position/list", {"category": "linear", "settleCoin": coin, "limit": 200})
+            except BybitError as e:
+                failed.append(str(e))
+                continue
+            for p in rows:
+                if Decimal(p.get("size") or "0") <= 0:
+                    continue
+                try:
+                    self.api._req("POST", "/v5/order/create", {
+                        "category": "linear", "symbol": p["symbol"], "orderType": "Market", "qty": p["size"],
+                        "side": "Buy" if p["side"] == "Sell" else "Sell", "reduceOnly": True,
+                        "positionIdx": int(p.get("positionIdx") or 0),
+                        "orderLinkId": PREFIX + uuid.uuid4().hex[:24]}, True)
+                    self.say(f"{p['symbol']}: позицію {p['size']} закрито по ринку (денний ліміт)")
+                except BybitError as e:
+                    failed.append(f"{p['symbol']}: {e}")
+        if failed:
+            raise BybitError("денний ліміт, не все знято: " + "; ".join(failed[:3]))
+        with self.lock:
+            if self.st["slots"]:
+                self.st["slots"] = {}
+                self.save()
+
     def step(self):
+        bal = self.api.balances()
+        if self.day_guard(bal):
+            self.view = {"equity": float(bal["_equity"]) if "_equity" in bal else None, "positions": []}
+            return
         orders = self.orders()              # сначала ордера, потом позиции: исполнение между запросами не потеряется
         positions = self.positions()
-        bal = self.api.balances()
         equity, available = bal.get("_equity", Decimal(0)), bal.get("_margin", Decimal(0))
         enabled = self.st["enabled"]
         if enabled and not self.st.get("start_equity"):
@@ -529,10 +587,13 @@ class ShortBot:
 
     def status(self):
         eq, start = self.view["equity"], self.st.get("start_equity")
-        return {"enabled": self.st["enabled"], "closing": not self.st["enabled"] and bool(self.st["slots"]),
+        day = self.st.get("day_equity")
+        return {"limit": float(Decimal(day) * (1 - DAY_LOSS)) if day else None,
+                "enabled": self.st["enabled"], "closing": not self.st["enabled"] and bool(self.st["slots"]),
                 "equity": eq, "result": eq - float(start) if eq is not None and start else None,
                 "positions": self.view["positions"], "error": self.error, "log": self.log[:15],
-                "blocked": "STOP_ALL=1 у змінних Railway" if STOP_ALL else
+                "blocked": "Денний ліміт -25% спрацював. Торгівля заблокована до 00:00 UTC" if self.st.get("locked") else
+                           "STOP_ALL=1 у змінних Railway" if STOP_ALL else
                            "немає ключів Bybit" if not (KEY and SECRET) else
                            "не задано APP_PASSWORD" if ON_SERVER and not APP_PASSWORD else ""}
 
@@ -551,14 +612,15 @@ ul{list-style:none;padding:0;text-align:left}li{padding:8px 0;border-bottom:1px 
 <button id="b" disabled>…</button>
 <p class="mut">Шорт-сітка · 90% депозиту · максимальне плече · <b>без стоп-лосса: можна втратити весь депозит</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><p class="err" id="err" role="alert"></p>
-<ul id="pos"></ul><ul id="log"></ul></main><script>
+<div class="mut" id="lim"></div><ul id="pos"></ul><ul id="log"></ul></main><script>
 const $=i=>document.getElementById(i);let S=null;
 const li=(ul,a,b)=>{const e=document.createElement("li");for(const t of [a,b]){if(t===undefined)continue;const s=document.createElement("span");s.textContent=t;e.append(s)}$(ul).append(e)};
 function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.enabled?"on":"";
  b.textContent=S.closing?"ЗАКРИВАЮ…":S.enabled?"■ СТОП і закрити все":"▶ SELL 90%";
  $("eq").textContent=S.equity==null?"—":S.equity.toFixed(2)+" USDT";
  $("res").textContent=S.result==null?"":"з моменту запуску: "+(S.result>=0?"+":"")+S.result.toFixed(2)+" USDT";
- $("err").textContent=S.blocked||S.error;$("pos").textContent="";$("log").textContent="";
+ $("lim").textContent=S.limit==null?"":"денний ліміт −25%: все зупиниться на "+S.limit.toFixed(2)+" USDT";
+ $("err").textContent=[S.blocked,S.error].filter(Boolean).join(" · ");$("pos").textContent="";$("log").textContent="";
  for(const p of S.positions)li("pos",p.symbol,p.size?"шорт "+p.size+" · "+p.pnl.toFixed(2):"чекає на ціну");
  for(const l of S.log)li("log",new Date(l.t*1000).toLocaleTimeString()+"  "+l.text)}
 async function poll(){try{const r=await fetch("/api/status");S=await r.json();show()}catch(e){$("err").textContent="немає звʼязку з сервером"}}
