@@ -221,6 +221,7 @@ PER_STEP = 4                   # новых сеток за одну прове�
 LEVELS = 4                     # Sell-лимиток в сетке
 FIRST = Decimal("0.0005")      # первая Sell: на 0.05% выше цены
 STEP = Decimal("0.003")        # шаг между Sell: 0.3%; якорь (buy stop) — ещё на шаг выше верхней Sell
+ANCHOR = Decimal("0.02")       # якорь (buy stop) на 2% выше верхнего Sell
 TP = Decimal("0.004")          # тейк всего шорта: 0.4% ниже средней
 FOLLOW = Decimal("0.006")      # цена ушла вниз от нижней Sell, а позиции нет — переставить сетку
 IDLE_SEC = 15 * 60
@@ -469,11 +470,11 @@ class ShortBot:
             raise BybitError("лот менше мінімуму біржі")
         lev, rows = plan
         self.hedge(sym, lev)
-        top = q(rows[-1][0] * (1 + STEP), self.tick_of(sym), up=True)
+        top = q(rows[-1][0] * (1 + ANCHOR), self.tick_of(sym), up=True)
         self.anchor(sym, sum(qty for _, qty in rows), top)       # якорь раньше сетки: без защиты не продаём
         for price, qty in rows:
             self.order("g", sym, "Sell", qty, SHORT, price)
-        slot.update(t=time.time(), low=str(rows[0][0]), anchor=str(top))
+        slot.update(t=time.time(), low=str(rows[0][0]), anchor=str(top), gap=str(ANCHOR))
         self.say(f"{sym}: Sell-сітка {len(rows)} ордерів + якір {top}, плече {lev:f}x")
 
     def drop(self, sym, why, cool=COOLDOWN):
@@ -497,6 +498,14 @@ class ShortBot:
         takes = [o for o in mine if kind(o) == "ss1t"]
         anchors = [o for o in mine if kind(o) == "ss1a"]
         short, long_ = pos.get(SHORT), pos.get(LONG)
+        if not long_ and slot.get("anchor") and slot.get("gap") != str(ANCHOR):     # стоящий якорь отодвинуть
+            old = Decimal(slot["anchor"]) / (1 + STEP)
+            self.cancel(sym, anchors if short else sells + anchors)    # без позиции сетка встанет заново целиком
+            slot.update(anchor=str(q(old * (1 + ANCHOR), self.tick_of(sym), up=True)), gap=str(ANCHOR))
+            self.save()
+            if not short:
+                return
+            anchors = []
         if short and long_:                          # замок: тейк снят, убыток дальше не растёт
             self.cancel(sym, sells + takes)
             need = Decimal(short["size"]) - Decimal(long_["size"])
@@ -530,19 +539,26 @@ class ShortBot:
                 sells.remove(o)
                 total -= worth(o)
             whole = size + sum((Decimal(o.get("leavesQty") or o["qty"]) for o in sells), Decimal(0))
-            if len(anchors) != 1 or Decimal(anchors[0]["qty"]) != whole:
+            level = Decimal(slot["anchor"])
+            liq = Decimal(short.get("liqPrice") or "0")
+            if 0 < liq * (1 - STEP) < level:            # якорь обязан сработать раньше ликвидации шорта
+                level = q(liq * (1 - STEP), self.tick_of(sym))
+            if len(anchors) != 1 or Decimal(anchors[0]["qty"]) != whole \
+                    or abs(Decimal(anchors[0]["triggerPrice"]) / level - 1) > Decimal("0.001"):
                 self.cancel(sym, anchors)
-                if self.api.price(sym) >= Decimal(slot["anchor"]):   # цена уже выше якоря — запираем сразу
+                if self.api.price(sym) >= level:        # цена уже выше якоря — запираем сразу
                     self.cancel(sym, sells)
                     self.order("a", sym, "Buy", size, LONG)
                     return
-                self.anchor(sym, whole, slot["anchor"])
+                self.anchor(sym, whole, level)
+                if level < Decimal(slot["anchor"]):
+                    self.say(f"{sym}: якір ближче, {level}: перед ліквідацією шорта ({liq})")
             target = q(Decimal(short["avgPrice"]) * (1 - TP), self.tick_of(sym))
             if len(takes) == 1 and Decimal(takes[0]["price"]) == target and Decimal(takes[0]["qty"]) == size:
                 return
             self.cancel(sym, takes)
             self.order("t", sym, "Buy", size, SHORT, target, reduce_only=True, tif="GTC")
-            return self.say(f"{sym}: шорт {size}, тейк {target}, якір {slot['anchor']}")
+            return self.say(f"{sym}: шорт {size}, тейк {target}, якір {level}")
         if slot.get("had"):
             return self.drop(sym, "позиція закрита (тейк, ліквідація або вручну)", cool=0)
         if sum((worth(o) for o in sells), Decimal(0)) > POS * Decimal("1.02"):
