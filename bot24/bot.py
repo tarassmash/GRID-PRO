@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Бот Bybit с одной кнопкой: шорт-сетки с якорем (buy stop = замок) и триггеры на пробой вверх, 24/7.
+"""Бот Bybit с одной кнопкой: шорт-сетки с якорем (buy stop = замок), 24/7.
 
 До 50 USDT маржи. Все ордера лежат на бирже (префикс orderLinkId "ss1"), список своих монет — в
 /data/short_state.json, поэтому после перезапуска сервера бот продолжает с того же места."""
@@ -224,18 +224,13 @@ TP = Decimal("0.004")          # тейк всего шорта: 0.4% ниже �
 FOLLOW = Decimal("0.006")      # цена ушла вниз от нижней Sell, а позиции нет — переставить сетку
 IDLE_SEC = 15 * 60
 COOLDOWN = 15 * 60
-TRIG_COINS = 100               # на скольких монетах стоят триггеры на пробой вверх (вторая половина бюджета)
-TRIG_MAX = 3                   # позиций по пробою одновременно
-TRIG_LEV = Decimal("20")       # плечо пробойных лонгов не выше 20x
-TRIG_ABOVE = Decimal("0.002")  # триггер на 0.2% выше максимума за час
-TRIG_TRAIL = Decimal("0.01")   # стоп и трейлинг: 1%
-TRIG_REFRESH = 30 * 60         # обновлять уровень триггера
+TRIG_TRAIL = Decimal("0.01")   # трейлинг 1% для лонга, оставшегося без шорта
 TRIG_BATCH = 12                # сколько монет обрабатывать за одну проверку, чтобы не задерживать якоря и тейки
 MIN_TURNOVER = 3e6             # оборот за сутки, USDT
 PUMP_SKIP = 1.5                # в шорт не брать монету, выросшую за 30 минут больше чем на столько %
 CRYPTO_TYPES = {"", "innovation", "adventure"}   # без акций, металлов, нефти, форекса
 STABLES = {"USDC", "FDUSD", "TUSD", "DAI", "USDE", "USDD", "PYUSD", "BUSD", "EUR", "USDR", "USD1", "RLUSD", "XAUT", "PAXG"}
-PREFIX = "ss1"                 # ss1g — Sell сетки, ss1t — тейк, ss1a — якорь, ss1b — триггер пробоя
+PREFIX = "ss1"                 # ss1g — Sell сетки, ss1t — тейк, ss1a — якорь, ss1b — старый триггер пробоя (снимается)
 LONG, SHORT = 1, 2             # positionIdx в хедж-режиме
 DAY_LOSS = Decimal("0.25")     # счёт потерял за день 25% — снять всё, закрыть всё, до конца суток (UTC) не торговать
 POLL = 4
@@ -372,8 +367,9 @@ class ShortBot:
                                                 "sellLeverage": f"{lev:f}"}, ("110043",))
 
     def unhedge(self, orders, positions):
-        """После остановки вернуть монетам обычный односторонний режим, чтобы не мешать другим ботам."""
-        for sym in [s for s in self.st["hedged"] if s not in orders and s not in positions][:TRIG_BATCH]:
+        """Освободившимся монетам вернуть монетам обычный односторонний режим, чтобы не мешать другим ботам."""
+        busy = set(orders) | set(positions) | set(self.st["slots"]) | set(self.st["trig"])
+        for sym in [s for s in self.st["hedged"] if s not in busy][:TRIG_BATCH]:
             try:
                 self.post("/v5/position/switch-mode", {"category": "linear", "symbol": sym, "mode": 0}, ("110025",))
             except BybitError as e:
@@ -577,33 +573,15 @@ class ShortBot:
             available -= margin
             free -= 1
 
-    # ---------- триггеры на пробой вверх ----------
-    def arm(self, sym, margin):
-        """Условный Buy выше часового максимума, сразу со стопом. Денег не занимает, пока не сработал."""
-        i = self.instruments()[sym]
-        lot, tick = i["lotSizeFilter"], Decimal(i["priceFilter"]["tickSize"])
-        lev = min(Decimal(i["leverageFilter"]["maxLeverage"]), TRIG_LEV)
-        k = self.klines(sym, 60)
-        if not k:
-            return False
-        price = q(max(Decimal(x[2]) for x in k) * (1 + TRIG_ABOVE), tick, up=True)
-        qty = q(margin * lev / price, Decimal(lot["qtyStep"]))
-        if qty < Decimal(lot.get("minOrderQty") or "0") or qty * price < Decimal(lot.get("minNotionalValue") or "5"):
-            return False
-        self.hedge(sym, lev)
-        self.order("b", sym, "Buy", qty, LONG, triggerPrice=str(price), triggerDirection=1, triggerBy="LastPrice",
-                   stopLoss=str(q(price * (1 - TRIG_TRAIL), tick)))
-        return True
-
-    def triggers(self, orders, positions, budget):
-        now = time.time()
-        held = 0
+    # ---------- триггеры пробоя убраны: остаются только якоря над шорт-сетками ----------
+    def old_triggers(self, orders, positions):
+        """Снять оставшиеся триггеры пробоя; уже открытые по ним позиции вести с трейлингом до закрытия."""
+        cancelled = 0
         for sym, t in list(self.st["trig"].items()):
             armed = [o for o in orders.get(sym, []) if kind(o) == "ss1b"]
             long_ = positions.get(sym, {}).get(LONG)
             try:
                 if long_:
-                    held += 1
                     if not t.get("had") or Decimal(long_.get("trailingStop") or "0") == 0:
                         t["had"] = True
                         self.save()
@@ -612,40 +590,12 @@ class ShortBot:
                     self.forget("trig", sym, 3600)
                     self.say(f"{sym}: пробійна позиція закрита")
                 elif not armed:
-                    self.forget("trig", sym, 600)          # сработал и закрылся между проверками или отклонён
+                    self.forget("trig", sym)
+                elif cancelled < 2 * TRIG_BATCH:           # забудем на следующей проверке, если не успел сработать
+                    cancelled += len(armed)
+                    self.cancel(sym, armed)
             except BybitError as e:
                 self.say(f"{sym}: {e}")
-        waiting = [(s, t) for s, t in self.st["trig"].items() if not t.get("had")]
-        if held >= TRIG_MAX:                               # лимит набран — остальные триггеры снять
-            for sym, _ in waiting:
-                self.cancel(sym, [o for o in orders.get(sym, []) if kind(o) == "ss1b"])
-                self.forget("trig", sym)
-            return
-        done = 0
-        for sym, t in waiting:                             # раз в полчаса уровень пересчитывается
-            if done >= TRIG_BATCH:
-                return
-            if now - t["t"] > TRIG_REFRESH:
-                self.cancel(sym, [o for o in orders.get(sym, []) if kind(o) == "ss1b"])
-                self.forget("trig", sym)
-                done += 1
-        margin = budget / 2 / TRIG_MAX
-        for sym in self.top():
-            if done >= TRIG_BATCH or len(self.st["trig"]) >= TRIG_COINS or not self.st["enabled"]:
-                return
-            if sym in self.st["trig"] or sym in self.st["slots"] or sym in positions or sym in orders \
-                    or self.st["cool"].get(sym, 0) > now:
-                continue
-            done += 1
-            with self.lock:
-                self.st["trig"][sym] = {"t": now}
-                self.save()
-            try:
-                if not self.arm(sym, margin):
-                    self.forget("trig", sym, 3600)
-            except (BybitError, KeyError) as e:
-                self.forget("trig", sym, 3600)
-                self.say(f"{sym}: тригер не поставлено: {e}")
 
     # ---------- остановка ----------
     def close_all(self, orders):
@@ -748,7 +698,8 @@ class ShortBot:
                 except (BybitError, KeyError) as e:
                     self.say(f"{sym}: {e}")
             self.fill_slots(orders, positions, budget, available)
-            self.triggers(orders, positions, budget)
+            self.old_triggers(orders, positions)
+            self.unhedge(orders, positions)
         else:
             self.close_all(orders)
             if not self.st["slots"] and not self.st["trig"]:
@@ -812,19 +763,19 @@ ul{list-style:none;padding:0;text-align:left}li{padding:8px 0;border-bottom:1px 
 </style></head><body><main>
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
-<p class="mut">До 50 USDT маржі · шорт-сітка з якорем (замок при пампі) · тригери пробою на 100 монетах, до 3 позицій · <b>можна втратити гроші</b></p>
+<p class="mut">До 50 USDT маржі · шорт-сітка з якорем (замок при пампі) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><p class="err" id="err" role="alert"></p>
 <div class="mut" id="lim"></div><ul id="pos"></ul><ul id="log"></ul></main><script>
 const $=i=>document.getElementById(i);let S=null;
 const li=(ul,a,b)=>{const e=document.createElement("li");for(const t of [a,b]){if(t===undefined)continue;const s=document.createElement("span");s.textContent=t;e.append(s)}$(ul).append(e)};
 function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.enabled?"on":"";
  $("r").hidden=!S.locked;
- b.textContent=S.closing?"ЗАКРИВАЮ…":S.enabled?"■ СТОП і закрити все":"▶ SELL + ПРОБОЇ";
+ b.textContent=S.closing?"ЗАКРИВАЮ…":S.enabled?"■ СТОП і закрити все":"▶ SELL";
  $("eq").textContent=S.equity==null?"—":S.equity.toFixed(2)+" USDT";
  $("res").textContent=S.result==null?"":"з моменту запуску: "+(S.result>=0?"+":"")+S.result.toFixed(2)+" USDT";
  $("lim").textContent=S.limit==null?"":"денний ліміт −25%: все зупиниться на "+S.limit.toFixed(2)+" USDT";
  $("err").textContent=[S.blocked,S.error].filter(Boolean).join(" · ");$("pos").textContent="";$("log").textContent="";
- if(S.armed)li("pos","тригери на пробій",S.armed+" монет");
+ if(S.armed)li("pos","знімаю старі тригери","залишилось "+S.armed);
  for(const p of S.positions)li("pos",p.symbol,p.text+(p.pnl?" · "+p.pnl.toFixed(2):""));
  for(const l of S.log)li("log",new Date(l.t*1000).toLocaleTimeString()+"  "+l.text)}
 async function poll(){try{const r=await fetch("/api/status");S=await r.json();show()}catch(e){$("err").textContent="немає звʼязку з сервером"}}
