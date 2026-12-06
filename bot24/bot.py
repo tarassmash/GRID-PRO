@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Бот Bybit с одной кнопкой: шорт-сетки с якорем (buy stop = замок), 24/7.
 
-До 50 USDT маржи. Все ордера лежат на бирже (префикс orderLinkId "ss1"), список своих монет — в
+До 30 монет, позиция по каждой не больше 50 USDT. Все ордера лежат на бирже (префикс orderLinkId "ss1"), список своих монет — в
 /data/short_state.json, поэтому после перезапуска сервера бот продолжает с того же места."""
 import base64, hashlib, hmac, json, os, signal, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -215,8 +215,9 @@ class Bybit:
 
 # ---------- настройки стратегии ----------
 USE = Decimal("0.90")          # доля депозита в работе…
-CAP = Decimal("50")            # …но не больше 50 USDT маржи на весь бот
-MAX_SLOTS = 3                  # шорт-сеток одновременно (половина бюджета, из неё половина — запас под якорь)
+POS = Decimal("50")            # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
+MAX_SLOTS = 30                 # монет одновременно, насколько хватает 90% депозита
+PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
 LEVELS = 4                     # Sell-лимиток в сетке
 FIRST = Decimal("0.0005")      # первая Sell: на 0.05% выше цены
 STEP = Decimal("0.003")        # шаг между Sell: 0.3%; якорь (buy stop) — ещё на шаг выше верхней Sell
@@ -252,6 +253,11 @@ def load_state():
     except FileNotFoundError:
         pass
     return st
+
+
+def worth(o):
+    """Стоимость неисполненной части лимитки, USDT."""
+    return Decimal(o.get("leavesQty") or o["qty"]) * Decimal(o["price"])
 
 
 class ShortBot:
@@ -433,23 +439,22 @@ class ShortBot:
             return (hi / lo - 1, sym)
 
         with ThreadPoolExecutor(max_workers=8) as ex:
-            rows = sorted((r for r in ex.map(one, self.top()[:60]) if r), reverse=True)
+            rows = sorted((r for r in ex.map(one, self.top()[:100]) if r), reverse=True)
         self._scan, self._scan_t = [s for _, s in rows], time.time()
         return self._scan
 
     # ---------- шорт-сетка с якорем ----------
-    def plan(self, sym, margin):
-        """Цены и количество для Sell-сетки или None. margin — на саму сетку; столько же остаётся под якорь."""
+    def plan(self, sym):
+        """Цены и количество для Sell-сетки на POS USDT или None, если лот биржи в это не помещается."""
         i = self.instruments()[sym]
         lot, tick = i["lotSizeFilter"], Decimal(i["priceFilter"]["tickSize"])
         step = Decimal(lot["qtyStep"])
         lev = Decimal(i["leverageFilter"]["maxLeverage"])
         _, _, ask = self.api.bbo(sym)
-        notional = margin / (1 / lev + Decimal("0.0012"))
         rows = []
         for n in range(LEVELS):
             price = q(ask * (1 + FIRST + STEP * n), tick, up=True)
-            qty = q(notional / LEVELS / price, step)
+            qty = q(POS / LEVELS / price, step)
             if qty < Decimal(lot.get("minOrderQty") or "0") or qty * price < Decimal(lot.get("minNotionalValue") or "5"):
                 return None
             rows.append((price, qty))
@@ -459,7 +464,7 @@ class ShortBot:
         self.order("a", sym, "Buy", qty, LONG, triggerPrice=str(price), triggerDirection=1, triggerBy="LastPrice")
 
     def place_grid(self, sym, slot):
-        plan = self.plan(sym, Decimal(slot["margin"]) / 2)
+        plan = self.plan(sym)
         if not plan:
             raise BybitError("лот менше мінімуму біржі")
         lev, rows = plan
@@ -517,6 +522,13 @@ class ShortBot:
                 slot["had"] = True
                 self.save()
             size = Decimal(short["size"])
+            total = size * Decimal(short["avgPrice"]) + sum((worth(o) for o in sells), Decimal(0))
+            for o in sorted(sells, key=lambda o: Decimal(o["price"]), reverse=True):
+                if total <= POS * Decimal("1.02"):       # лишние Sell снимаем, чтобы позиция не росла выше лимита
+                    break
+                self.cancel(sym, [o])
+                sells.remove(o)
+                total -= worth(o)
             whole = size + sum((Decimal(o.get("leavesQty") or o["qty"]) for o in sells), Decimal(0))
             if len(anchors) != 1 or Decimal(anchors[0]["qty"]) != whole:
                 self.cancel(sym, anchors)
@@ -533,6 +545,8 @@ class ShortBot:
             return self.say(f"{sym}: шорт {size}, тейк {target}, якір {slot['anchor']}")
         if slot.get("had"):
             return self.drop(sym, "позиція закрита (тейк, ліквідація або вручну)", cool=0)
+        if sum((worth(o) for o in sells), Decimal(0)) > POS * Decimal("1.02"):
+            return self.cancel(sym, sells + anchors)   # старая большая сетка: переставится меньшей
         if not sells:
             self.cancel(sym, anchors)
             try:
@@ -545,23 +559,18 @@ class ShortBot:
             self.cancel(sym, sells + anchors)       # на следующей проверке сетка встанет у новой цены
 
     def fill_slots(self, orders, positions, budget, available):
-        each = budget / 2 / MAX_SLOTS
-        want = MAX_SLOTS if each >= Decimal("1.2") else 1
-        free = want - len(self.st["slots"])
-        if free <= 0:
-            return
-        now = time.time()
+        used = sum((Decimal(x["margin"]) for x in self.st["slots"].values()), Decimal(0))
+        now, placed = time.time(), 0
         for sym in self.candidates():
-            if free <= 0 or not self.st["enabled"]:
-                return
-            margin = q(min(budget / 2 / want, available * Decimal("0.98")), Decimal("0.01"))
-            if margin <= 0:
+            if len(self.st["slots"]) >= MAX_SLOTS or placed >= PER_STEP or not self.st["enabled"]:
                 return
             if sym in self.st["slots"] or sym in self.st["trig"] or sym in positions or sym in orders \
                     or self.st["cool"].get(sym, 0) > now:
                 continue                    # занято нами, другим ботом или вручную
             try:
-                if not self.plan(sym, margin / 2):
+                lev = Decimal(self.instruments()[sym]["leverageFilter"]["maxLeverage"])
+                margin = q(2 * POS * (1 / lev + Decimal("0.0012")), Decimal("0.01"), up=True)   # сетка + якорь
+                if used + margin > budget or margin > available * Decimal("0.98") or not self.plan(sym):
                     continue
                 with self.lock:             # сначала запоминаем монету, потом ставим ордера
                     slot = self.st["slots"][sym] = {"margin": str(margin), "t": now, "low": "0"}
@@ -573,8 +582,7 @@ class ShortBot:
                 self.drop(sym, "сітку не виставлено")
                 if sym not in self.st["slots"]:
                     continue
-            available -= margin
-            free -= 1
+            used, available, placed = used + margin, available - margin, placed + 1
 
     # ---------- триггеры пробоя убраны: остаются только якоря над шорт-сетками ----------
     def old_triggers(self, orders, positions):
@@ -694,7 +702,7 @@ class ShortBot:
             self.st["start_equity"] = str(equity)
             self.save()
         if self.st["enabled"]:
-            budget = min(equity * USE, CAP)
+            budget = equity * USE
             for sym, slot in list(self.st["slots"].items()):
                 try:
                     self.manage(sym, slot, orders.get(sym, []), positions.get(sym, {}))
@@ -766,7 +774,7 @@ ul{list-style:none;padding:0;text-align:left}li{padding:8px 0;border-bottom:1px 
 </style></head><body><main>
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
-<p class="mut">До 50 USDT маржі · шорт-сітка з якорем (замок при пампі) · <b>можна втратити гроші</b></p>
+<p class="mut">До 30 монет по 50 USDT · шорт-сітка з якорем (замок при пампі) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><p class="err" id="err" role="alert"></p>
 <div class="mut" id="lim"></div><ul id="pos"></ul><ul id="log"></ul></main><script>
 const $=i=>document.getElementById(i);let S=null;
