@@ -255,11 +255,11 @@ function findSetup(cs){
   if(after.some(x=>x.h>c.h+0.5*atr&&x.c>c.h))continue; // вже пішла вище піку
   const last=cs[n],price=last.c;
   let ti=-1;for(let j=0;j<after.length;j++){if(after[j].l<=mid+0.15*atr){ti=j;break}}
-  const stop=mid-0.2*atr,res={pIdx:p,since:n-p,pump:c.h/c.l-1,pumpAtr:range/atr,volX:c.v/vAvg,mid,stop,high:c.h,price,atr};
-  if(ti<0){res.state="wait";res.dist=price/mid-1;return res}
+  const stop=mid-0.2*atr,res={cs,pIdx:p,since:n-p,pump:c.h/c.l-1,pumpAtr:range/atr,volX:c.v/vAvg,mid,stop,high:c.h,price,atr};
+  if(ti<0){res.state="wait";res.dist=price/mid-1;res.eMid=mid;res.rrMid=(c.h-mid)/(mid-stop);return res}
   const pl=Math.min(...after.slice(ti).map(x=>x.l)),prev=cs[n-1];
   const up=last.c>last.o&&last.c>mid&&(ti+p+1===n?true:last.c>prev.c);
-  res.state=up?"ready":"touch";res.pullLow=pl;res.sinceTouch=n-(p+1+ti);
+  res.state=up?"ready":"touch";res.tAbs=p+1+ti;res.pullLow=pl;res.sinceTouch=n-(p+1+ti);
   res.risk=(price-stop)/price;res.rr=price>stop?(c.h-price)/(price-stop):0;
   return res}
  return null}
@@ -273,13 +273,60 @@ $("pbgo").onclick=async()=>{if(pbRun)return;pbRun=true;$("pbgo").disabled=true;$
    done++;$("pbprog").textContent=`Скан ${done}/${top.length*tfs.length}…`}}));
   const ord={ready:0,touch:1,wait:2};out.sort((a,b)=>ord[a.state]-ord[b.state]||a.since-b.since);
   const tfl=Object.fromEntries(PBTF);const sec=(st,title)=>{const l=out.filter(o=>o.state===st);if(!l.length)return"";
-   return`<div class="card"><div class="big">${title} <span class="chip">${l.length}</span></div>`+l.map(o=>`<div class="item" data-s="${o.s}" data-t="${o.t}" style="display:block"><div class="row" style="justify-content:space-between"><div><b>${o.s.replace("USDT","")}</b> <span class="chip">${tfl[o.t]}</span> <span class="chip up">памп +${(o.pump*100).toFixed(1)}%</span> <span class="chip">${o.pumpAtr.toFixed(1)}×ATR</span> <span class="chip">об'єм ×${o.volX.toFixed(1)}</span></div><div>${fmt(o.price)}</div></div>
+   return`<div class="card"><div class="big">${title} <span class="chip">${l.length}</span></div>`+l.map(o=>{const k=out.indexOf(o);return`<div class="item pbrow" data-k="${k}" style="display:block"><div class="row" style="justify-content:space-between"><div><b>${o.s.replace("USDT","")}</b> <span class="chip">${tfl[o.t]}</span> <span class="chip up">памп +${(o.pump*100).toFixed(1)}%</span> <span class="chip">${o.pumpAtr.toFixed(1)}×ATR</span></div><div>${fmt(o.price)}</div></div>
     <div class="sub">${o.since} свічок тому · центр ${fmt(o.mid)}${o.state==="wait"?` · до центру ${fpct(o.dist,1)}`:""}</div>
-    ${o.state!=="wait"?`<div style="margin-top:4px">BUY ~${fmt(o.price)} · стоп <span class="dn">${fmt(o.stop)}</span> (−${(o.risk*100).toFixed(2)}%) · ціль 1 <span class="up">${fmt(o.high)}</span> · R/R ${o.rr.toFixed(1)}</div>`:""}</div>`).join("")+"</div>"};
+    ${o.state!=="wait"?`<div style="margin-top:4px">BUY ~${fmt(o.price)} · стоп <span class="dn">${fmt(o.stop)}</span> (−${(o.risk*100).toFixed(2)}%) · ціль <span class="up">${fmt(o.high)}</span> · R/R ${o.rr.toFixed(1)}</div>`:""}
+    <div class="small" style="margin-top:4px">▾ натисніть, щоб побачити схему</div></div>
+    <div class="pbx" id="pbx${k}" style="display:none;padding:4px 2px 12px;border-bottom:1px solid #1c2733"></div>`}).join("")+"</div>"};
+  window.PBOUT=out;
   $("pblist").innerHTML=sec("ready","Готово до входу (відкат до центру і розворот)")+sec("touch","Торкнулась центру, чекаю розворот")+sec("wait","Памп був, відкат ще не дійшов до центру")||'<div class="card sub">Зараз нічого не підходить під шаблон. Спробуйте інші таймфрейми.</div>';
   $("pbprog").textContent=`Готово: ${out.length} сетапів у ${top.length} монетах`+(fail?` · помилок запитів: ${fail}`:"")+". Тап по рядку відкриває аналіз.";
  }catch(e){$("pbprog").innerHTML='<span class="err">Помилка: '+e.message+"</span>"}
  pbRun=false;$("pbgo").disabled=false};
+
+function setupText(o){
+ const tfl=Object.fromEntries(PBTF),ready=o.state!=="wait",en=ready?o.price:o.eMid,risk=(en-o.stop)/en,rr=(o.high-en)/(en-o.stop);
+ const L=[];
+ L.push(`<b>1. Памп.</b> Свічка +${(o.pump*100).toFixed(1)}% (${o.pumpAtr.toFixed(1)}×ATR) з об'ємом ×${o.volX.toFixed(1)}: у ринок зайшли великі гроші. Це ${o.since} свічок тому.`);
+ L.push(`<b>2. Центр ${fmt(o.mid)}.</b> Середина пампової свічки: сюди зазвичай повертається ціна, і якщо покупці її тримають, імпульс живий. ${o.state==="wait"?`Відкат ще не дійшов: лишилось ${fpct(o.dist,1)}.`:`Ціна торкнулась центру ${o.sinceTouch} св. тому, мінімум відкату ${fmt(o.pullLow)}, закриття нижче центру не було.`}`);
+ L.push(`<b>3. Вхід BUY ${fmt(en)}.</b> ${o.state==="ready"?"Свічка після дотику зелена, рух угору почався: можна входити зараз або лімітом трохи нижче.":o.state==="touch"?"Розвороту ще немає: чекайте зелену свічку із закриттям вище центру.":"План: лімітний ордер біля центру, якщо ціна дійде. Поки це лише спостереження."}`);
+ L.push(`<b>4. Стоп ${fmt(o.stop)}</b> (−${(risk*100).toFixed(2)}%). Він за центром, нижче на 0.2 ATR: якщо ціна закріпилась під центром, сценарій зламаний, і ви виходите з малим збитком.`);
+ L.push(`<b>5. Вихід.</b> Ціль 1 — максимум пампу ${fmt(o.high)} (+${((o.high/en-1)*100).toFixed(2)}%), R/R ${rr.toFixed(1)}. Біля цілі закрийте половину, стоп на решті перенесіть у беззбиток.`);
+ if(rr<1)L.push(`<span class="err">R/R менше 1: ціна вже далеко від центру. Краще дочекатись нового відкату.</span>`);
+ return `<ol style="padding-left:0;list-style:none;margin:8px 0 0">${L.map(x=>`<li style="margin:7px 0;font-size:13.5px">${x}</li>`).join("")}</ol>`}
+function drawSetup(cv,o){
+ const cs=o.cs,from=Math.max(0,o.pIdx-9),v=cs.slice(from),ready=o.state!=="wait",en=ready?o.price:o.eMid;
+ const dpr=window.devicePixelRatio||1,W=cv.clientWidth,Hh=cv.clientHeight;cv.width=W*dpr;cv.height=Hh*dpr;const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,W,Hh);
+ let hi=Math.max(...v.map(x=>x.h),o.high),lo=Math.min(...v.map(x=>x.l),o.stop);const pd=(hi-lo)*.12;hi+=pd;lo-=pd;
+ const R=6,L=6,N=v.length+2,step=(W-L-R)/N,X=i=>L+i*step+step/2,Y=p=>Hh-10-(p-lo)/(hi-lo)*(Hh-20),xe=W-R;
+ const pI=o.pIdx-from,tI=o.tAbs!=null?o.tAbs-from:-1,last=v.length-1;
+ // зони
+ const xs=X(ready&&tI>=0?tI:last)-step/2;
+ g.fillStyle="rgba(255,107,107,.14)";g.fillRect(xs,Y(en),xe-xs,Y(o.stop)-Y(en));
+ g.fillStyle="rgba(61,220,151,.12)";g.fillRect(xs,Y(o.high),xe-xs,Y(en)-Y(o.high));
+ // підсвітка пампу
+ g.fillStyle="rgba(245,197,66,.10)";g.fillRect(X(pI)-step*.7,6,step*1.4,Hh-12);
+ // свічки
+ v.forEach((c,i)=>{const col=c.c>=c.o?"#3ddc97":"#ff6b6b",x=X(i);g.strokeStyle=col;g.fillStyle=col;g.lineWidth=1.2;g.beginPath();g.moveTo(x,Y(c.h));g.lineTo(x,Y(c.l));g.stroke();g.fillRect(x-step*.34,Y(Math.max(c.o,c.c)),step*.68,Math.max(1.5,Math.abs(Y(c.o)-Y(c.c))))});
+ // лінії з підписами
+ const labels=[];const line=(p,col,dash,txt,solid)=>{g.setLineDash(dash);g.strokeStyle=col;g.lineWidth=solid?2:1.3;g.beginPath();g.moveTo(L,Y(p));g.lineTo(xe,Y(p));g.stroke();g.setLineDash([]);labels.push([Y(p),col,txt])};
+ line(o.high,"#3ddc97",[6,4],"ЦІЛЬ "+fmt(o.high));
+ line(o.mid,"#f5c542",[6,4],"ЦЕНТР "+fmt(o.mid));
+ line(en,"#ffffff",[2,3],(ready?"ВХІД ":"ПЛАН ВХОДУ ")+fmt(en));
+ line(o.stop,"#ff6b6b",[],"СТОП "+fmt(o.stop),true);
+ labels.sort((a,b)=>a[0]-b[0]);let prev=-99;g.font="bold 11px system-ui";
+ labels.forEach(([y,c,t])=>{let yy=Math.max(y-4,prev+14);prev=yy;const w=g.measureText(t).width+10;g.fillStyle="rgba(11,17,24,.85)";g.fillRect(L+2,yy-11,w,15);g.fillStyle=c;g.fillText(t,L+7,yy)});
+ // позначки
+ g.font="bold 11px system-ui";const pill=(x,y,t,c)=>{const w=g.measureText(t).width+10;const xx=Math.min(Math.max(x-w/2,2),W-w-2);g.fillStyle=c;g.fillRect(xx,y-13,w,16);g.fillStyle="#0b1118";g.fillText(t,xx+5,y)};
+ pill(X(pI),Math.max(Y(v[pI].h)-6,14),"ПАМП +"+(o.pump*100).toFixed(1)+"%","#f5c542");
+ if(tI>=0&&tI<=last)pill(X(tI),Math.min(Y(v[tI].l)+22,Hh-4),"дотик центру","#8ea0b3");
+ if(ready)pill(X(last),Math.min(Y(v[last].l)+22,Hh-4),"ВХІД ▲","#3ddc97");
+}
+document.addEventListener("click",e=>{
+ const op=e.target.closest("[data-open]");if(op){const[s,t]=op.dataset.open.split("|");if(t!==tf){tf=t;LS.set("tf",tf);[...$("tfs").children].forEach(b=>b.className=b.dataset.v===tf?"on":"")}setSym(s);return}
+ const row=e.target.closest(".pbrow");if(!row)return;const k=+row.dataset.k,box=$("pbx"+k),o=window.PBOUT[k];
+ if(box.style.display==="none"){box.style.display="";if(!box.dataset.done){box.dataset.done=1;box.innerHTML=`<canvas style="height:260px"></canvas>${setupText(o)}<button data-open="${o.s}|${o.t}" style="width:100%;margin-top:6px">Відкрити повний аналіз ${o.s.replace("USDT","")}</button>`}
+  drawSetup(box.querySelector("canvas"),o);box.scrollIntoView({block:"nearest"})}else box.style.display="none"},true);
 
 if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
 loadAll();start(true);
