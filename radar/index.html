@@ -57,17 +57,26 @@ ul{margin:6px 0 0;padding-left:18px}li{margin:4px 0}
  <div id="rdlist"></div>
 </div>
 
+<div class="wrap" id="v-pb" style="display:none">
+ <div class="card"><div class="big">Пошук: памп → відкат до центру</div>
+  <div class="sub" style="margin:4px 0 8px">Шукаю сильну зелену свічку (памп), потім відкат до її центру без закриття нижче і початок руху вгору. Вхід BUY, стоп за центр свічки.</div>
+  <div class="tf" id="pbtf"></div>
+  <div class="row"><button id="pbgo" style="flex:1">Знайти сетапи</button></div><div id="pbprog" class="sub" style="margin-top:6px"></div></div>
+ <div id="pblist"></div>
+ <div class="small" style="padding:4px 6px">Центр = середина між максимумом і мінімумом пампової свічки. «Готово» = ціна торкнулась центру, жодна свічка не закрилась нижче нього, остання свічка зелена. Стоп = центр мінус 0.2 ATR. Ціль 1 = максимум пампу. Це шаблон, а не гарантія: пробій центру означає, що сетап зламаний.</div>
+</div>
+
 <div class="wrap" id="v-wl" style="display:none"><div class="card"><div class="big">Мої активи</div><div id="wl"></div></div>
  <div class="card"><div class="big">Рухи за добу</div><div id="mv"></div></div></div>
 
-<div class="nav"><button id="n-an" class="on">Аналіз</button><button id="n-rd">Радар</button><button id="n-wl">Список</button></div>
+<div class="nav"><button id="n-an" class="on">Аналіз</button><button id="n-rd">Радар</button><button id="n-pb">Відкат</button><button id="n-wl">Список</button></div>
 
 <script>
 const $=id=>document.getElementById(id);
 const LS={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 let sym=LS.get("sym","BTCUSDT"), tf=LS.get("tf","5"), wl=LS.get("wl",["BTCUSDT","ETHUSDT","XAUUSDT"]);
 let ALL=[], cur=null, tickTimer=null, dataTimer=null, token=0;
-const TFS=[["1","1 хв"],["5","5 хв"],["15","15 хв"],["60","1 год"]];
+const TFS=[["1","1 хв"],["5","5 хв"],["15","15 хв"],["60","1 год"],["240","4 год"]];
 const HZ=12; // основний горизонт у свічках
 
 async function api(p){const r=await fetch("/api/"+p);const j=await r.json();if(j.retCode!==0)throw new Error(j.retMsg||"помилка");return j.result}
@@ -202,14 +211,14 @@ $("tfs").onclick=e=>{const v=e.target.dataset.v;if(!v)return;tf=v;LS.set("tf",v)
 window.addEventListener("resize",draw);
 
 // ---------- вкладки ----------
-function show(v){["an","rd","wl"].forEach(k=>{$("v-"+k).style.display=k===v?"":"none";$("n-"+k).className=k===v?"on":""});if(v==="wl")renderWl();if(v==="an")draw()}
-$("n-an").onclick=()=>show("an");$("n-rd").onclick=()=>show("rd");$("n-wl").onclick=()=>show("wl");
+function show(v){["an","rd","pb","wl"].forEach(k=>{$("v-"+k).style.display=k===v?"":"none";$("n-"+k).className=k===v?"on":""});if(v==="wl")renderWl();if(v==="an")draw()}
+$("n-an").onclick=()=>show("an");$("n-rd").onclick=()=>show("rd");$("n-pb").onclick=()=>show("pb");$("n-wl").onclick=()=>show("wl");
 function rowHtml(s,p,c,extra){return`<div class="item" data-s="${s}"><div><b>${s.replace("USDT","")}</b><span class="sub"> ${s.endsWith("USDT")?"/USDT":""}</span>${extra||""}</div><div style="text-align:right">${p!=null?fmt(p):"—"} <span class="${c>=0?"up":"dn"}">${c!=null?fpct(c,1):""}</span></div></div>`}
 async function renderWl(){if(!ALL.length)await loadAll();const m=Object.fromEntries(ALL.map(x=>[x.symbol,x]));
  $("wl").innerHTML=wl.length?wl.map(s=>rowHtml(s,m[s]&&+m[s].lastPrice,m[s]&&+m[s].price24hPcnt)).join(""):'<div class="sub">Порожньо: відкрийте актив і натисніть ☆</div>';
  const mv=[...ALL].filter(x=>+x.turnover24h>5e6).sort((a,b)=>Math.abs(+b.price24hPcnt)-Math.abs(+a.price24hPcnt)).slice(0,12);
  $("mv").innerHTML=mv.map(x=>rowHtml(x.symbol,+x.lastPrice,+x.price24hPcnt)).join("")}
-document.addEventListener("click",e=>{const it=e.target.closest(".item");if(it&&it.dataset.s)setSym(it.dataset.s)});
+document.addEventListener("click",e=>{const it=e.target.closest(".item");if(it&&it.dataset.s){if(it.dataset.t&&it.dataset.t!==tf){tf=it.dataset.t;LS.set("tf",tf);[...$("tfs").children].forEach(b=>b.className=b.dataset.v===tf?"on":"")}setSym(it.dataset.s)}});
 
 // ---------- радар-скан ----------
 let scanning=false;
@@ -226,6 +235,51 @@ $("scan").onclick=async()=>{if(scanning)return;scanning=true;$("scan").disabled=
   $("rdlist").innerHTML='<div class="card">'+out.map(o=>`<div class="item" data-s="${o.s}"><div><b>${o.s.replace("USDT","")}</b> <span class="chip ${o.sc>=0?"up":"dn"}">${o.sc>=0?"▲":"▼"} ${Math.abs(o.sc).toFixed(0)}</span>${o.vr>2?`<span class="chip">об'єм ×${o.vr.toFixed(1)}</span>`:""}<div class="sub">1 год ${fpct(o.ch1h,1)} · доба ${fpct(o.c24,1)}</div></div><div style="text-align:right">${fmt(o.p)}</div></div>`).join("")+"</div>";
  }catch(e){$("prog").innerHTML='<span class="err">Помилка скану: '+e.message+"</span>"}
  scanning=false;$("scan").disabled=false};
+
+
+// ---------- памп → відкат до центру ----------
+const PBTF=[["5","5 хв"],["15","15 хв"],["60","1 год"],["240","4 год"],["1","1 хв"]];
+let pbSel=new Set(LS.get("pbtf",["5","15","60"]));
+function renderPbTf(){$("pbtf").innerHTML=PBTF.map(([v,l])=>`<button data-v="${v}" class="${pbSel.has(v)?"on":""}">${l}</button>`).join("")}
+renderPbTf();
+$("pbtf").onclick=e=>{const v=e.target.dataset.v;if(!v)return;pbSel.has(v)?pbSel.delete(v):pbSel.add(v);if(!pbSel.size)pbSel.add(v);LS.set("pbtf",[...pbSel]);renderPbTf()};
+function findSetup(cs){
+ const I=indicators(cs),n=cs.length-1;if(n<40)return null;
+ for(let p=n-1;p>=Math.max(25,n-45);p--){
+  const c=cs[p],atr=I.atr[p-1]||I.atr[p];if(!atr)continue;
+  const range=c.h-c.l,body=c.c-c.o,mid=(c.h+c.l)/2;
+  const vAvg=cs.slice(p-20,p).reduce((a,x)=>a+x.v,0)/20;
+  if(!(c.c>c.o&&range>=2.5*atr&&body>=1.5*atr&&c.v>=2*vAvg&&c.c>=mid))continue;
+  const after=cs.slice(p+1);if(!after.length)continue;
+  if(after.some(x=>x.c<mid))continue;               // закрилась під центром: сетап зламаний
+  if(after.some(x=>x.h>c.h+0.5*atr&&x.c>c.h))continue; // вже пішла вище піку
+  const last=cs[n],price=last.c;
+  let ti=-1;for(let j=0;j<after.length;j++){if(after[j].l<=mid+0.15*atr){ti=j;break}}
+  const stop=mid-0.2*atr,res={pIdx:p,since:n-p,pump:c.h/c.l-1,pumpAtr:range/atr,volX:c.v/vAvg,mid,stop,high:c.h,price,atr};
+  if(ti<0){res.state="wait";res.dist=price/mid-1;return res}
+  const pl=Math.min(...after.slice(ti).map(x=>x.l)),prev=cs[n-1];
+  const up=last.c>last.o&&last.c>mid&&(ti+p+1===n?true:last.c>prev.c);
+  res.state=up?"ready":"touch";res.pullLow=pl;res.sinceTouch=n-(p+1+ti);
+  res.risk=(price-stop)/price;res.rr=price>stop?(c.h-price)/(price-stop):0;
+  return res}
+ return null}
+let pbRun=false;
+$("pbgo").onclick=async()=>{if(pbRun)return;pbRun=true;$("pbgo").disabled=true;$("pblist").innerHTML="";
+ try{if(!ALL.length)await loadAll();const top=[...ALL].filter(x=>x.symbol.endsWith("USDT")&&+x.turnover24h>3e6).sort((a,b)=>+b.turnover24h-+a.turnover24h).slice(0,50);
+  const tfs=[...pbSel],jobs=[];top.forEach(s=>tfs.forEach(t=>jobs.push([s.symbol,t])));
+  const out=[];let done=0,fail=0;
+  await Promise.all(Array.from({length:4},async()=>{while(jobs.length){const [s,t]=jobs.shift();
+   try{const cs=await klines(s,t,120);const r=findSetup(cs);if(r)out.push({s,t,...r})}catch(e){fail++}
+   done++;$("pbprog").textContent=`Скан ${done}/${top.length*tfs.length}…`}}));
+  const ord={ready:0,touch:1,wait:2};out.sort((a,b)=>ord[a.state]-ord[b.state]||a.since-b.since);
+  const tfl=Object.fromEntries(PBTF);const sec=(st,title)=>{const l=out.filter(o=>o.state===st);if(!l.length)return"";
+   return`<div class="card"><div class="big">${title} <span class="chip">${l.length}</span></div>`+l.map(o=>`<div class="item" data-s="${o.s}" data-t="${o.t}" style="display:block"><div class="row" style="justify-content:space-between"><div><b>${o.s.replace("USDT","")}</b> <span class="chip">${tfl[o.t]}</span> <span class="chip up">памп +${(o.pump*100).toFixed(1)}%</span> <span class="chip">${o.pumpAtr.toFixed(1)}×ATR</span> <span class="chip">об'єм ×${o.volX.toFixed(1)}</span></div><div>${fmt(o.price)}</div></div>
+    <div class="sub">${o.since} свічок тому · центр ${fmt(o.mid)}${o.state==="wait"?` · до центру ${fpct(o.dist,1)}`:""}</div>
+    ${o.state!=="wait"?`<div style="margin-top:4px">BUY ~${fmt(o.price)} · стоп <span class="dn">${fmt(o.stop)}</span> (−${(o.risk*100).toFixed(2)}%) · ціль 1 <span class="up">${fmt(o.high)}</span> · R/R ${o.rr.toFixed(1)}</div>`:""}</div>`).join("")+"</div>"};
+  $("pblist").innerHTML=sec("ready","Готово до входу (відкат до центру і розворот)")+sec("touch","Торкнулась центру, чекаю розворот")+sec("wait","Памп був, відкат ще не дійшов до центру")||'<div class="card sub">Зараз нічого не підходить під шаблон. Спробуйте інші таймфрейми.</div>';
+  $("pbprog").textContent=`Готово: ${out.length} сетапів у ${top.length} монетах`+(fail?` · помилок запитів: ${fail}`:"")+". Тап по рядку відкриває аналіз.";
+ }catch(e){$("pbprog").innerHTML='<span class="err">Помилка: '+e.message+"</span>"}
+ pbRun=false;$("pbgo").disabled=false};
 
 if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
 loadAll();start(true);
