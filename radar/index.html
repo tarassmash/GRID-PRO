@@ -133,9 +133,10 @@ async function analyze(first){
   const total=clamp(score+imb*10+fadj,-100,100);
   const bt=backtest(cs,S,score,HZ), sg=sigma(cs);
   const lv=levels(cs,price);
-  cur={cs,I,S,price,t,total,score,bt,sg,lv,atrNow};
+  cur={sym,cs,I,S,price,t,total,score,bt,sg,lv,atrNow};
   render(notes,fund,first);
- }catch(e){if(my!==token)return;$("verdict").innerHTML=`<div class="err">Помилка: ${e.message}. Перевірте тікер (наприклад BTCUSDT).</div>`}
+ }catch(e){if(my!==token)return;if(cur&&cur.sym===sym){$("hl").textContent="оновлення затримується: "+e.message;return}
+  const lim=/rate|visits|limit/i.test(e.message);$("verdict").innerHTML=`<div class="err">${lim?"Bybit тимчасово обмежив запити з сервера. Спробую ще раз за 10 с.":"Помилка: "+e.message+". Перевірте тікер (наприклад BTCUSDT)."}</div>`;if(lim)setTimeout(()=>{if(my===token)analyze(false)},10000)}
 }
 function render(notes){
  const {cs,I,price,t,total,bt,sg,lv}=cur;
@@ -184,7 +185,7 @@ function draw(){
 }
 // ---------- швидке оновлення ціни ----------
 async function tick(){try{const r=await api(`tickers?category=linear&symbol=${sym}`);const t=r.list[0];if(!t||!cur)return;cur.t=t;cur.price=+t.lastPrice;$("px").textContent=fmt(cur.price);const ch=+t.price24hPcnt;$("chg").textContent=fpct(ch);$("chg").className="big "+(ch>=0?"up":"dn")}catch(e){}}
-function start(first){clearInterval(tickTimer);clearInterval(dataTimer);analyze(first);tickTimer=setInterval(tick,4000);dataTimer=setInterval(()=>analyze(false),20000)}
+function start(first){clearInterval(tickTimer);clearInterval(dataTimer);analyze(first);tickTimer=setInterval(tick,6000);dataTimer=setInterval(()=>analyze(false),30000)}
 
 // ---------- символи ----------
 async function loadAll(){try{const r=await api("tickers?category=linear");ALL=r.list.filter(x=>x.symbol.endsWith("USDT")||x.symbol.endsWith("PERP"));
