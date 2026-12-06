@@ -497,6 +497,9 @@ class ShortBot:
             need = Decimal(short["size"]) - Decimal(long_["size"])
             if need > 0 and not anchors:
                 self.order("a", sym, "Buy", need, LONG)
+            elif need < 0:                           # якорь купил больше, чем успело продаться — лишний лонг убрать
+                self.order("c", sym, "Sell", -need, LONG, reduce_only=True)
+                self.say(f"{sym}: зайвий лонг {-need} закрито, замок вирівняно")
             if not slot.get("lock"):
                 slot.update(had=True, lock=True)
                 self.save()
