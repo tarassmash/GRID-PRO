@@ -7,3 +7,5 @@
 Railway: отдельный проект `grid-pro-html`, Root Directory `/bot24`, Volume на `/data`, регион Европа,
 переменная `APP_PASSWORD` обязательна. Ключ Bybit — в Variables (`BYBIT_API_KEY`, `BYBIT_API_SECRET`) или на странице.
 Пересобирается только при изменениях в папке `bot24`.
+
+<!-- redeploy 2026-12-06 -->
