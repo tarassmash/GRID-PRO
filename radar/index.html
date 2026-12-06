@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="uk"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1118">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Радар">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-180.png">
+<title>Радар</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#0b1118;color:#e6edf3;font:15px/1.4 -apple-system,system-ui,Segoe UI,Roboto,sans-serif;padding:env(safe-area-inset-top) 0 calc(70px + env(safe-area-inset-bottom))}
+.top{position:sticky;top:0;z-index:5;background:#0b1118;padding:10px 12px 8px;border-bottom:1px solid #1c2733}
+.row{display:flex;gap:8px;align-items:center}
+input{flex:1;min-width:0;background:#121c27;border:1px solid #243445;border-radius:10px;color:#fff;padding:11px 12px;font-size:16px;text-transform:uppercase}
+button{background:#1b2a3a;color:#e6edf3;border:1px solid #2a3d52;border-radius:10px;padding:10px 12px;font-size:14px}
+button.on{background:#1f6f54;border-color:#2f9c78}
+.star{font-size:20px;padding:6px 10px;background:none;border:0}
+.wrap{padding:10px 12px}
+.card{background:#101a24;border:1px solid #1c2733;border-radius:14px;padding:12px;margin-bottom:10px}
+.price{font-size:30px;font-weight:700}.sub{color:#8ea0b3;font-size:13px}
+.up{color:#3ddc97}.dn{color:#ff6b6b}.neu{color:#c9d3dd}
+.gauge{height:12px;border-radius:6px;background:linear-gradient(90deg,#ff6b6b,#3b4655 50%,#3ddc97);position:relative;margin:10px 0 4px}
+.gauge i{position:absolute;top:-4px;width:4px;height:20px;background:#fff;border-radius:2px;transform:translateX(-2px)}
+.big{font-size:20px;font-weight:700}
+canvas{width:100%;height:300px;display:block;border-radius:10px;background:#0d1620}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 4px;border-bottom:1px solid #1c2733;text-align:right}th:first-child,td:first-child{text-align:left}th{color:#8ea0b3;font-weight:500}
+.tf{display:flex;gap:6px;margin-bottom:8px}.tf button{flex:1;padding:8px 0}
+ul{margin:6px 0 0;padding-left:18px}li{margin:4px 0}
+.chip{display:inline-block;padding:2px 8px;border-radius:10px;background:#1b2a3a;font-size:12px;margin-left:4px}
+.item{display:flex;justify-content:space-between;align-items:center;padding:10px 4px;border-bottom:1px solid #1c2733}
+.item:active{background:#16222f}
+.nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#0e1620;border-top:1px solid #1c2733;padding-bottom:env(safe-area-inset-bottom)}
+.nav button{flex:1;border:0;border-radius:0;background:none;padding:14px 0;color:#8ea0b3}.nav button.on{color:#fff;background:none;border-top:2px solid #3ddc97}
+.err{color:#ff9b9b;font-size:13px}.small{font-size:12px;color:#7d8fa3}
+</style></head><body>
+<div class="top"><div class="row">
+<input id="q" placeholder="Актив: BTC, ETH, XAUUSDT…" list="syms" autocapitalize="characters" autocomplete="off" enterkeyhint="go">
+<datalist id="syms"></datalist><button id="go">Радар</button><button class="star" id="star">☆</button></div></div>
+
+<div class="wrap" id="v-an">
+ <div class="card"><div class="row" style="justify-content:space-between;align-items:flex-end">
+  <div><div class="sub" id="symname">—</div><div class="price" id="px">—</div></div>
+  <div style="text-align:right"><div id="chg" class="big">—</div><div class="sub" id="hl"></div></div></div></div>
+ <div class="tf" id="tfs"></div>
+ <div class="card" id="verdict"><div class="sub">Завантаження…</div></div>
+ <div class="card"><canvas id="cv"></canvas><div class="small" style="margin-top:6px">Жовта — EMA20, синя — EMA50, пунктир — рівні, блакитний «віяло» — діапазон руху (±1σ та ±2σ).</div></div>
+ <div class="card"><div class="big" style="margin-bottom:6px">Що може бути далі</div><div id="fc"></div></div>
+ <div class="card"><div class="big" style="margin-bottom:2px">Рівні</div><div id="lv"></div></div>
+ <div class="card"><div class="big">Контекст ринку</div><ul id="ctx"></ul></div>
+ <div class="small" style="padding:4px 6px">Це оцінка за індикаторами й історією цього ж активу, а не прогноз і не фінансова порада. Ринок може піти проти будь-якого сигналу.</div>
+</div>
+
+<div class="wrap" id="v-rd" style="display:none">
+ <div class="card"><div class="row" style="justify-content:space-between"><div><div class="big">Радар ринку</div><div class="sub">Топ-30 за оборотом: де зараз найсильніший тиск</div></div><button id="scan">Сканувати</button></div><div id="prog" class="sub" style="margin-top:6px"></div></div>
+ <div id="rdlist"></div>
+</div>
+
+<div class="wrap" id="v-wl" style="display:none"><div class="card"><div class="big">Мої активи</div><div id="wl"></div></div>
+ <div class="card"><div class="big">Рухи за добу</div><div id="mv"></div></div></div>
+
+<div class="nav"><button id="n-an" class="on">Аналіз</button><button id="n-rd">Радар</button><button id="n-wl">Список</button></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const LS={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+let sym=LS.get("sym","BTCUSDT"), tf=LS.get("tf","5"), wl=LS.get("wl",["BTCUSDT","ETHUSDT","XAUUSDT"]);
+let ALL=[], cur=null, tickTimer=null, dataTimer=null, token=0;
+const TFS=[["1","1 хв"],["5","5 хв"],["15","15 хв"],["60","1 год"]];
+const HZ=12; // основний горизонт у свічках
+
+async function api(p){const r=await fetch("/api/"+p);const j=await r.json();if(j.retCode!==0)throw new Error(j.retMsg||"помилка");return j.result}
+async function klines(s,iv,n){const r=await api(`kline?category=linear&symbol=${s}&interval=${iv}&limit=${n}`);return r.list.map(x=>({t:+x[0],o:+x[1],h:+x[2],l:+x[3],c:+x[4],v:+x[5]})).reverse()}
+
+// ---------- індикатори ----------
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+function ema(a,n){const k=2/(n+1),r=[];let p=a[0];for(let i=0;i<a.length;i++){p=i?a[i]*k+p*(1-k):a[0];r.push(p)}return r}
+function rsiS(c,n=14){const r=new Array(c.length).fill(50);if(c.length<=n)return r;let g=0,l=0;for(let i=1;i<=n;i++){const d=c[i]-c[i-1];g+=Math.max(d,0);l+=Math.max(-d,0)}g/=n;l/=n;r[n]=100-100/(1+g/(l||1e-9));for(let i=n+1;i<c.length;i++){const d=c[i]-c[i-1];g=(g*(n-1)+Math.max(d,0))/n;l=(l*(n-1)+Math.max(-d,0))/n;r[i]=100-100/(1+g/(l||1e-9))}return r}
+function atrS(cs,n=14){const r=[];let a=0;for(let i=0;i<cs.length;i++){const pc=i?cs[i-1].c:cs[i].o;const tr=Math.max(cs[i].h-cs[i].l,Math.abs(cs[i].h-pc),Math.abs(cs[i].l-pc));a=i<n?(a*i+tr)/(i+1):(a*(n-1)+tr)/n;r.push(a)}return r}
+function indicators(cs){const c=cs.map(x=>x.c);const e12=ema(c,12),e26=ema(c,26);const line=c.map((_,i)=>e12[i]-e26[i]);const sig=ema(line,9);
+ return{c,e20:ema(c,20),e50:ema(c,50),rsi:rsiS(c),atr:atrS(cs),hist:line.map((v,i)=>v-sig[i])}}
+function scoreSeries(cs,I){const s=new Array(cs.length).fill(null);
+ for(let i=50;i<cs.length;i++){const a=I.atr[i]||I.c[i]*0.001;
+  const t=Math.tanh((I.e20[i]-I.e50[i])/a/1.5), p=Math.tanh((I.c[i]-I.e20[i])/a/1.5), m=Math.tanh(I.hist[i]/a/0.25);
+  let r=clamp((I.rsi[i]-50)/25,-1,1); if(I.rsi[i]>78)r=0.2; if(I.rsi[i]<22)r=-0.2;
+  const roc=Math.tanh((I.c[i]-I.c[i-12])/a/3);
+  s[i]=100*(.3*t+.2*p+.2*m+.15*r+.15*roc)}
+ return s}
+function backtest(cs,S,now,H){let n=0,up=0,sum=0,allN=0,allUp=0;
+ for(let i=50;i<cs.length-H;i++){if(S[i]==null)continue;const f=cs[i+H].c/cs[i].c-1;allN++;if(f>0)allUp++;
+  if(Math.abs(S[i]-now)<=15){n++;if(f>0)up++;sum+=f}}
+ return{n,up,avg:n?sum/n:0,base:allN?allUp/allN:.5,pUp:(up+5)/(n+10)}}
+function sigma(cs,N=120){const c=cs.slice(-N-1).map(x=>x.c);const r=[];for(let i=1;i<c.length;i++)r.push(Math.log(c[i]/c[i-1]));const m=r.reduce((a,b)=>a+b,0)/r.length;return Math.sqrt(r.reduce((a,b)=>a+(b-m)*(b-m),0)/Math.max(1,r.length-1))}
+function levels(cs,price){const N=Math.min(400,cs.length),v=cs.slice(-N),hi=[],lo=[];
+ for(let i=5;i<v.length-5;i++){let H=true,L=true;for(let k=1;k<=5;k++){if(v[i].h<v[i-k].h||v[i].h<v[i+k].h)H=false;if(v[i].l>v[i-k].l||v[i].l>v[i+k].l)L=false}if(H)hi.push(v[i].h);if(L)lo.push(v[i].l)}
+ const res=[...new Set(hi)].filter(x=>x>price).sort((a,b)=>a-b).slice(0,2), sup=[...new Set(lo)].filter(x=>x<price).sort((a,b)=>b-a).slice(0,2);
+ return{res,sup}}
+function fmt(p){if(p==null||isNaN(p))return"—";const a=Math.abs(p);const d=a>=1000?2:a>=100?3:a>=1?4:a>=0.1?5:a>=0.01?6:8;return(+p).toFixed(d)}
+function fpct(x,d=2){return(x>=0?"+":"")+(x*100).toFixed(d)+"%"}
+function tfMin(){return +tf}
+function human(min){return min<60?min+" хв":min<1440?(min/60).toFixed(min%60?1:0)+" год":(min/1440).toFixed(1)+" дн"}
+
+// ---------- аналіз ----------
+async function analyze(first){
+ const my=++token;
+ try{
+  const [cs,tk,ob,oi,fr]=await Promise.all([klines(sym,tf,1000),api(`tickers?category=linear&symbol=${sym}`),
+    api(`orderbook?category=linear&symbol=${sym}&limit=50`).catch(()=>null),
+    api(`open-interest?category=linear&symbol=${sym}&intervalTime=5min&limit=13`).catch(()=>null),null]);
+  if(my!==token)return;
+  const t=tk.list[0]; if(!t||cs.length<80)throw new Error("мало даних для "+sym);
+  const I=indicators(cs),S=scoreSeries(cs,I),n=cs.length-1,price=+t.lastPrice;
+  let score=S[n]; const notes=[];
+  // стакан
+  let imb=0; if(ob){const lim=price*0.01;let B=0,A=0;ob.b.forEach(x=>{if(price-+x[0]<=lim)B+=+x[0]*+x[1]});ob.a.forEach(x=>{if(+x[0]-price<=lim)A+=+x[0]*+x[1]});imb=(B-A)/((B+A)||1);
+   notes.push(`Стакан (±1%): ${imb>0?"покупців":"продавців"} більше на ${Math.abs(imb*100).toFixed(0)}% — ${Math.abs(imb)<.1?"перекосу майже немає":imb>0?"підтримка знизу":"тиск зверху"}`);}
+  // фандинг
+  const fund=+t.fundingRate||0; let fadj=0;
+  if(Math.abs(fund)>=0.0003){fadj=-Math.sign(fund)*clamp(Math.abs(fund)/0.001,0,1)*5;notes.push(`Фандинг ${(fund*100).toFixed(3)}%: ${fund>0?"лонги переповнені — ризик скидання":"шорти переповнені — ризик різкого викупу"}`)}
+  else notes.push(`Фандинг ${(fund*100).toFixed(3)}% — нейтральний`);
+  // OI
+  if(oi&&oi.list.length>=12){const a=+oi.list[0].openInterest,b=+oi.list[oi.list.length-1].openInterest,oc=a/b-1;
+   const back=Math.min(cs.length-1,Math.max(1,Math.round(60/tfMin())));const pc=price/cs[cs.length-1-back].c-1;
+   notes.push(`Відкритий інтерес за годину ${fpct(oc,1)}`+(Math.abs(oc)<.005?" — без змін":oc>0?(pc>=0?" разом з ціною вгору: заходять нові лонги":" при падінні ціни: заходять нові шорти"):(pc>=0?" при зростанні ціни: закриваються шорти (слабкий рух)":" при падінні: закриваються лонги")));}
+  // стиснення волатильності
+  const atrNow=I.atr[n],atrAvg=I.atr.slice(-120).reduce((a,b)=>a+b,0)/120;
+  if(atrNow<atrAvg*0.6)notes.push("Волатильність стиснута — часто передує різкому руху (напрямок невідомий)");
+  else if(atrNow>atrAvg*1.6)notes.push("Волатильність висока — ринок розігнаний, ризик відкатів");
+  // обсяг
+  const vN=cs.slice(-3).reduce((a,x)=>a+x.v,0)/3,vA=cs.slice(-53,-3).reduce((a,x)=>a+x.v,0)/50;
+  if(vN>vA*2)notes.push(`Об'єм зараз у ${(vN/vA).toFixed(1)}× більший за звичайний — рух підтверджений об'ємом`);
+  const total=clamp(score+imb*10+fadj,-100,100);
+  const bt=backtest(cs,S,score,HZ), sg=sigma(cs);
+  const lv=levels(cs,price);
+  cur={cs,I,S,price,t,total,score,bt,sg,lv,atrNow};
+  render(notes,fund,first);
+ }catch(e){if(my!==token)return;$("verdict").innerHTML=`<div class="err">Помилка: ${e.message}. Перевірте тікер (наприклад BTCUSDT).</div>`}
+}
+function render(notes){
+ const {cs,I,price,t,total,bt,sg,lv}=cur;
+ $("symname").textContent=sym;$("px").textContent=fmt(price);
+ const ch=+t.price24hPcnt;$("chg").textContent=fpct(ch);$("chg").className="big "+(ch>=0?"up":"dn");
+ $("hl").textContent=`макс ${fmt(+t.highPrice24h)} · мін ${fmt(+t.lowPrice24h)}`;
+ $("star").textContent=wl.includes(sym)?"★":"☆";
+ const dir=total>=35?["Тиск вгору","up"]:total>=15?["Слабкий ухил вгору","up"]:total<=-35?["Тиск вниз","dn"]:total<=-15?["Слабкий ухил вниз","dn"]:["Нейтрально / боковик","neu"];
+ const horizon=human(HZ*tfMin());
+ const pUp=bt.pUp,conf=bt.n>=40?"достатньо даних":bt.n>=15?"мало даних":"дуже мало даних, не довіряйте";
+ const edge=Math.abs(pUp-.5);
+ $("verdict").innerHTML=`<div class="row" style="justify-content:space-between"><div class="big ${dir[1]}">${dir[0]}</div><div class="sub">сигнал ${total>0?"+":""}${total.toFixed(0)} / 100</div></div>
+  <div class="gauge"><i style="left:${(total+100)/2}%"></i></div>
+  <div class="sub" style="display:flex;justify-content:space-between"><span>вниз</span><span>вгору</span></div>
+  <div style="margin-top:10px">Ціна через ~${horizon}: вище поточної з імовірністю <b class="${pUp>=.5?"up":"dn"}">${(pUp*100).toFixed(0)}%</b>${edge<.05?" (майже монетка)":""}</div>
+  <div class="sub">За історією цього активу: у ${bt.n} схожих ситуацій ціна через ${horizon} була вище в ${bt.n?Math.round(bt.up/bt.n*100):"—"}% випадків, середня зміна ${fpct(bt.avg)}; загалом вище в ${(bt.base*100).toFixed(0)}% — ${conf}.</div>`;
+ // прогноз діапазонів
+ const rows=[3,12,36].map(k=>{const s=sg*Math.sqrt(k);return`<tr><td>~${human(k*tfMin())}</td><td>${fmt(price*Math.exp(-s))} … ${fmt(price*Math.exp(s))}</td><td>${fmt(price*Math.exp(-2*s))} … ${fmt(price*Math.exp(2*s))}</td><td>±${(s*100).toFixed(2)}%</td></tr>`}).join("");
+ $("fc").innerHTML=`<table><tr><th>Горизонт</th><th>≈68% (±1σ)</th><th>≈95% (±2σ)</th><th>σ</th></tr>${rows}</table><div class="small" style="margin-top:6px">Діапазон рахується з реальної волатільності останніх ${Math.min(120,cs.length)} свічок; напрямок він не показує, лише розмах руху.</div>`;
+ const L=(a,c)=>a.length?a.map(x=>`<span class="${c}">${fmt(x)}</span> <span class="small">(${fpct(x/price-1,2)})</span>`).join(" · "):"—";
+ $("lv").innerHTML=`<table><tr><td>Опір вище</td><td>${L(lv.res,"dn")}</td></tr><tr><td>Підтримка нижче</td><td>${L(lv.sup,"up")}</td></tr><tr><td>Макс/мін 24 год</td><td>${fmt(+t.highPrice24h)} / ${fmt(+t.lowPrice24h)}</td></tr><tr><td>ATR (розмах свічки)</td><td>${fmt(cur.atrNow)} (${(cur.atrNow/price*100).toFixed(2)}%)</td></tr><tr><td>RSI</td><td>${I.rsi[I.rsi.length-1].toFixed(0)}</td></tr></table>`;
+ $("ctx").innerHTML=(notes||[]).map(x=>`<li>${x}</li>`).join("")||"<li>—</li>";
+ draw();
+}
+function draw(){
+ if(!cur)return;const {cs,I,sg,lv}=cur;const price=cs[cs.length-1].c;const cv=$("cv"),dpr=window.devicePixelRatio||1,W=cv.clientWidth,Hh=cv.clientHeight;
+ cv.width=W*dpr;cv.height=Hh*dpr;const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,W,Hh);
+ const N=70,F=14,start=cs.length-N,view=cs.slice(start);
+ const endS=sg*Math.sqrt(F);let hi=Math.max(...view.map(x=>x.h),price*Math.exp(2*endS)),lo=Math.min(...view.map(x=>x.l),price*Math.exp(-2*endS));
+ const pad=(hi-lo)*.05;hi+=pad;lo-=pad;const R=52,plotW=W-R,step=plotW/(N+F);
+ const X=i=>i*step+step/2,Y=p=>Hh-14-(p-lo)/(hi-lo)*(Hh-28);
+ g.font="11px system-ui";g.fillStyle="#7d8fa3";g.strokeStyle="#16222f";g.lineWidth=1;
+ for(let k=0;k<=4;k++){const p=lo+(hi-lo)*k/4,y=Y(p);g.beginPath();g.moveTo(0,y);g.lineTo(plotW,y);g.stroke();g.fillText(fmt(p),plotW+4,y+4)}
+ // віяло
+ const x0=X(N-1);
+ for(const [m,a] of [[2,.10],[1,.18]]){g.beginPath();g.moveTo(x0,Y(price));for(let k=1;k<=F;k++)g.lineTo(X(N-1+k),Y(price*Math.exp(m*sg*Math.sqrt(k))));for(let k=F;k>=1;k--)g.lineTo(X(N-1+k),Y(price*Math.exp(-m*sg*Math.sqrt(k))));g.closePath();g.fillStyle=`rgba(90,160,255,${a})`;g.fill()}
+ // рівні
+ g.setLineDash([5,4]);g.lineWidth=1;
+ [[lv.res[0],"#ff6b6b"],[lv.res[1],"#ff6b6b"],[lv.sup[0],"#3ddc97"],[lv.sup[1],"#3ddc97"]].forEach(([p,c])=>{if(p&&p>lo&&p<hi){g.strokeStyle=c;g.beginPath();g.moveTo(0,Y(p));g.lineTo(plotW,Y(p));g.stroke()}});g.setLineDash([]);
+ // EMA
+ for(const [arr,c] of [[I.e20,"#f5c542"],[I.e50,"#5aa0ff"]]){g.strokeStyle=c;g.lineWidth=1.3;g.beginPath();view.forEach((_,i)=>{const y=Y(arr[start+i]);i?g.lineTo(X(i),y):g.moveTo(X(i),y)});g.stroke()}
+ // свічки
+ view.forEach((c,i)=>{const col=c.c>=c.o?"#3ddc97":"#ff6b6b",x=X(i);g.strokeStyle=col;g.fillStyle=col;g.lineWidth=1;g.beginPath();g.moveTo(x,Y(c.h));g.lineTo(x,Y(c.l));g.stroke();const y1=Y(Math.max(c.o,c.c)),y2=Y(Math.min(c.o,c.c));g.fillRect(x-step*.35,y1,step*.7,Math.max(1,y2-y1))});
+ g.strokeStyle="#ffffff66";g.setLineDash([2,3]);g.beginPath();g.moveTo(0,Y(price));g.lineTo(plotW,Y(price));g.stroke();g.setLineDash([]);
+ g.fillStyle="#fff";g.fillText(fmt(price),plotW+4,Y(price)+4);
+}
+// ---------- швидке оновлення ціни ----------
+async function tick(){try{const r=await api(`tickers?category=linear&symbol=${sym}`);const t=r.list[0];if(!t||!cur)return;cur.t=t;cur.price=+t.lastPrice;$("px").textContent=fmt(cur.price);const ch=+t.price24hPcnt;$("chg").textContent=fpct(ch);$("chg").className="big "+(ch>=0?"up":"dn")}catch(e){}}
+function start(first){clearInterval(tickTimer);clearInterval(dataTimer);analyze(first);tickTimer=setInterval(tick,4000);dataTimer=setInterval(()=>analyze(false),20000)}
+
+// ---------- символи ----------
+async function loadAll(){try{const r=await api("tickers?category=linear");ALL=r.list.filter(x=>x.symbol.endsWith("USDT")||x.symbol.endsWith("PERP"));
+ $("syms").innerHTML=ALL.map(x=>`<option value="${x.symbol}">`).join("")}catch(e){}}
+const ALIAS={GOLD:"XAUUSDT",ЗОЛОТО:"XAUUSDT",XAU:"XAUUSDT",SILVER:"XAGUSDT",СЕРЕБРО:"XAGUSDT",БІТКОЇН:"BTCUSDT",БИТКОИН:"BTCUSDT",BITCOIN:"BTCUSDT"};
+function resolve(s){s=s.trim().toUpperCase();if(!s)return null;if(ALIAS[s])return ALIAS[s];if(ALL.length){if(ALL.find(x=>x.symbol===s))return s;if(ALL.find(x=>x.symbol===s+"USDT"))return s+"USDT";const m=ALL.find(x=>x.symbol.startsWith(s));if(m)return m.symbol}return s.endsWith("USDT")?s:s+"USDT"}
+function setSym(s){sym=s;LS.set("sym",s);$("q").value="";show("an");$("verdict").innerHTML='<div class="sub">Завантаження…</div>';cur=null;start(true)}
+$("go").onclick=()=>{const s=resolve($("q").value);if(s){$("q").blur();setSym(s)}};
+$("q").addEventListener("keydown",e=>{if(e.key==="Enter")$("go").click()});
+$("q").addEventListener("change",()=>{if($("q").value&&ALL.find(x=>x.symbol===$("q").value.toUpperCase()))$("go").click()});
+$("star").onclick=()=>{wl=wl.includes(sym)?wl.filter(x=>x!==sym):[...wl,sym];LS.set("wl",wl);$("star").textContent=wl.includes(sym)?"★":"☆"};
+$("tfs").innerHTML=TFS.map(([v,l])=>`<button data-v="${v}" class="${v===tf?"on":""}">${l}</button>`).join("");
+$("tfs").onclick=e=>{const v=e.target.dataset.v;if(!v)return;tf=v;LS.set("tf",v);[...$("tfs").children].forEach(b=>b.className=b.dataset.v===v?"on":"");$("verdict").innerHTML='<div class="sub">Завантаження…</div>';start(true)};
+window.addEventListener("resize",draw);
+
+// ---------- вкладки ----------
+function show(v){["an","rd","wl"].forEach(k=>{$("v-"+k).style.display=k===v?"":"none";$("n-"+k).className=k===v?"on":""});if(v==="wl")renderWl();if(v==="an")draw()}
+$("n-an").onclick=()=>show("an");$("n-rd").onclick=()=>show("rd");$("n-wl").onclick=()=>show("wl");
+function rowHtml(s,p,c,extra){return`<div class="item" data-s="${s}"><div><b>${s.replace("USDT","")}</b><span class="sub"> ${s.endsWith("USDT")?"/USDT":""}</span>${extra||""}</div><div style="text-align:right">${p!=null?fmt(p):"—"} <span class="${c>=0?"up":"dn"}">${c!=null?fpct(c,1):""}</span></div></div>`}
+async function renderWl(){if(!ALL.length)await loadAll();const m=Object.fromEntries(ALL.map(x=>[x.symbol,x]));
+ $("wl").innerHTML=wl.length?wl.map(s=>rowHtml(s,m[s]&&+m[s].lastPrice,m[s]&&+m[s].price24hPcnt)).join(""):'<div class="sub">Порожньо: відкрийте актив і натисніть ☆</div>';
+ const mv=[...ALL].filter(x=>+x.turnover24h>5e6).sort((a,b)=>Math.abs(+b.price24hPcnt)-Math.abs(+a.price24hPcnt)).slice(0,12);
+ $("mv").innerHTML=mv.map(x=>rowHtml(x.symbol,+x.lastPrice,+x.price24hPcnt)).join("")}
+document.addEventListener("click",e=>{const it=e.target.closest(".item");if(it&&it.dataset.s)setSym(it.dataset.s)});
+
+// ---------- радар-скан ----------
+let scanning=false;
+$("scan").onclick=async()=>{if(scanning)return;scanning=true;$("scan").disabled=true;$("rdlist").innerHTML="";
+ try{if(!ALL.length)await loadAll();const top=[...ALL].filter(x=>x.symbol.endsWith("USDT")).sort((a,b)=>+b.turnover24h-+a.turnover24h).slice(0,30);
+  const out=[];let done=0;
+  const work=async s=>{try{const cs=await klines(s.symbol,"5",300);const I=indicators(cs),S=scoreSeries(cs,I),n=cs.length-1;
+    const vN=cs.slice(-3).reduce((a,x)=>a+x.v,0)/3,vA=cs.slice(-53,-3).reduce((a,x)=>a+x.v,0)/50;
+    const ch1h=cs[n].c/cs[n-12].c-1;out.push({s:s.symbol,p:+s.lastPrice,sc:S[n],vr:vN/(vA||1),ch1h,c24:+s.price24hPcnt})}catch(e){}
+    done++;$("prog").textContent=`Скан ${done}/${top.length}…`};
+  const q=[...top];await Promise.all(Array.from({length:5},async()=>{while(q.length)await work(q.shift())}));
+  out.sort((a,b)=>Math.abs(b.sc)-Math.abs(a.sc));
+  $("prog").textContent=`Готово: ${out.length} активів (5-хв свічки). Тап — відкрити аналіз.`;
+  $("rdlist").innerHTML='<div class="card">'+out.map(o=>`<div class="item" data-s="${o.s}"><div><b>${o.s.replace("USDT","")}</b> <span class="chip ${o.sc>=0?"up":"dn"}">${o.sc>=0?"▲":"▼"} ${Math.abs(o.sc).toFixed(0)}</span>${o.vr>2?`<span class="chip">об'єм ×${o.vr.toFixed(1)}</span>`:""}<div class="sub">1 год ${fpct(o.ch1h,1)} · доба ${fpct(o.c24,1)}</div></div><div style="text-align:right">${fmt(o.p)}</div></div>`).join("")+"</div>";
+ }catch(e){$("prog").innerHTML='<span class="err">Помилка скану: '+e.message+"</span>"}
+ scanning=false;$("scan").disabled=false};
+
+if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+loadAll();start(true);
+</script></body></html>
