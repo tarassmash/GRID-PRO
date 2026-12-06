@@ -512,6 +512,12 @@ class ShortBot:
     def flatten(self):
         """Повторяется каждую проверку до конца суток: что другие боты поставят заново, тоже снимается."""
         failed = []
+        try:                                # кто продолжает ставить: монета и метка ордера бота
+            for sym, rows in self.orders().items():
+                tags = sorted({str(o.get("orderLinkId") or "без мітки (вручну?)")[:6] for o in rows})
+                self.say(f"{sym}: знімаю заявок {len(rows)}, мітка: {', '.join(tags)}")
+        except BybitError as e:
+            failed.append(str(e))
         for body in ({"category": "linear", "settleCoin": "USDT"}, {"category": "linear", "settleCoin": "USDC"},
                      {"category": "spot"}):
             try:
