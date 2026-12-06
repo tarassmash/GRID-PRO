@@ -278,6 +278,16 @@ class ShortBot:
         self.say("▶ запущено" if on else "■ СТОП: знімаю ордери і закриваю свої шорти по ринку")
         self.wake.set()
 
+    def reset_limit(self):
+        """Кнопка на странице: снять дневной блок и сразу торговать. Новый лимит -25% — от текущего баланса."""
+        with self.lock:
+            if not self.st.get("locked") or STOP_ALL:
+                return
+            self.st.update(locked=False, day=None)     # day=None — следующая проверка возьмёт новую точку отсчёта
+            self.save()
+        self.say("🔓 денний ліміт скинуто вручну, новий відлік −25% від поточного балансу")
+        self.set_enabled(True)
+
     # ---------- чтение счёта ----------
     def pages(self, path, params):
         out, cursor = [], ""
@@ -594,7 +604,8 @@ class ShortBot:
     def status(self):
         eq, start = self.view["equity"], self.st.get("start_equity")
         day = self.st.get("day_equity")
-        return {"limit": float(Decimal(day) * (1 - DAY_LOSS)) if day else None,
+        return {"locked": bool(self.st.get("locked")),
+                "limit": float(Decimal(day) * (1 - DAY_LOSS)) if day else None,
                 "enabled": self.st["enabled"], "closing": not self.st["enabled"] and bool(self.st["slots"]),
                 "equity": eq, "result": eq - float(start) if eq is not None and start else None,
                 "positions": self.view["positions"], "error": self.error, "log": self.log[:15],
@@ -610,18 +621,20 @@ PAGE = """<!doctype html><html lang="uk"><head><meta charset="utf-8">
 body{margin:0;background:#0e1116;color:#e8eaed;font:16px/1.45 system-ui,sans-serif}
 main{max-width:440px;margin:0 auto;padding:24px 16px;text-align:center}
 #b{width:100%;padding:34px 8px;font-size:28px;font-weight:700;border:0;border-radius:18px;color:#fff;background:#d93a49;cursor:pointer}
-#b.on{background:#4a5160}#b:disabled{opacity:.45}
+#b.on{background:#4a5160}#r{width:100%;margin-top:12px;padding:18px 8px;font-size:19px;font-weight:700;border:2px solid #e0a526;border-radius:14px;background:none;color:#e0a526;cursor:pointer}#b:disabled{opacity:.45}
 .eq{font-size:34px;margin:22px 0 0}.mut{color:#8b93a1;font-size:13px}
 ul{list-style:none;padding:0;text-align:left}li{padding:8px 0;border-bottom:1px solid #232833;display:flex;justify-content:space-between;gap:8px}
 #log li{font-size:13px;color:#aab1bd;display:block}.err{color:#ff7b86}
 </style></head><body><main>
 <button id="b" disabled>…</button>
+<button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">Шорт-сітка · 90% депозиту · максимальне плече · <b>без стоп-лосса: можна втратити весь депозит</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><p class="err" id="err" role="alert"></p>
 <div class="mut" id="lim"></div><ul id="pos"></ul><ul id="log"></ul></main><script>
 const $=i=>document.getElementById(i);let S=null;
 const li=(ul,a,b)=>{const e=document.createElement("li");for(const t of [a,b]){if(t===undefined)continue;const s=document.createElement("span");s.textContent=t;e.append(s)}$(ul).append(e)};
 function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.enabled?"on":"";
+ $("r").hidden=!S.locked;
  b.textContent=S.closing?"ЗАКРИВАЮ…":S.enabled?"■ СТОП і закрити все":"▶ SELL 90%";
  $("eq").textContent=S.equity==null?"—":S.equity.toFixed(2)+" USDT";
  $("res").textContent=S.result==null?"":"з моменту запуску: "+(S.result>=0?"+":"")+S.result.toFixed(2)+" USDT";
@@ -631,6 +644,8 @@ function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.e
  for(const l of S.log)li("log",new Date(l.t*1000).toLocaleTimeString()+"  "+l.text)}
 async function poll(){try{const r=await fetch("/api/status");S=await r.json();show()}catch(e){$("err").textContent="немає звʼязку з сервером"}}
 $("b").onclick=async()=>{$("b").disabled=true;await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.enabled})});poll()};
+$("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і знову торгувати? Можна втратити ще 25% і більше."))return;
+ await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});poll()};
 poll();setInterval(poll,3000);
 </script></body></html>"""
 
@@ -677,10 +692,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._auth_ok():
             return self._send(401, {"error": "auth"}, auth=True)
-        if self.path != "/api/toggle" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
+        if self.path not in ("/api/toggle", "/api/reset") or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self._send(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length") or 0)
         on = json.loads(self.rfile.read(n) or b"{}").get("on") is True
+        if self.path == "/api/reset":
+            BOT.reset_limit()
+            return self._send(200, BOT.status())
         if on and BOT.status()["blocked"]:
             return self._send(403, {"error": BOT.status()["blocked"]})
         BOT.set_enabled(on)
