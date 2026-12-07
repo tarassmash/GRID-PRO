@@ -12,7 +12,7 @@ TAKES = (0.004, 0.008, 0.015, 0.02, 0.03, 0.05)
 GAPS = (0.02, 0.03, 0.04, 0.05, 0.08, 0.1, 0.12, 0.2, 0.3)        # якір вище верхнього продажу
 MAKER, TAKER = 0.0004, 0.0011                 # комісії цього рахунку (видно в угодах Bybit)
 NAN = float("nan")
-VERSION = 6                                   # змінилась модель — старий збережений результат перерахувати
+VERSION = 7                                   # змінилась модель — старий збережений результат перерахувати
 
 
 def load(pub, sym, start, n):
@@ -71,7 +71,7 @@ class Slot:
     __slots__ = ("levels", "k", "size", "cost", "fees", "anchor", "born", "last")
 
     def __init__(self, price, t, gap, p):
-        self.levels = [price * (1 + p["first"] + p["step"] * i) for i in range(p["levels"])]
+        self.levels = [price * (1 + p["first"] + p["step"] * (2 ** i - 1)) for i in range(p["levels"])]
         self.anchor = self.levels[-1] * (1 + gap)
         self.k, self.size, self.cost, self.fees, self.born, self.last = 0, 0.0, 0.0, 0.0, t, price
 
@@ -127,7 +127,7 @@ def simulate(data, scored, n, tp, gap, p):
             if t - s.born >= idle:
                 del slots[ci]
                 cool[ci] = t + cooldown
-            elif c[t] < s.levels[0] * (1 - p["follow"]):
+            elif c[t] < s.levels[0] * (1 - p["first"] - p["follow"]):
                 slots[ci] = Slot(c[t], t, gap, p)
         if len(slots) < p["slots"]:
             free = [(sc[t], ci) for ci, sc in enumerate(scored)
