@@ -231,6 +231,7 @@ FOLLOW = Decimal("0.006")      # цена ушла вниз от нижней Se
 IDLE_SEC = 15 * 60
 COOLDOWN = 15 * 60
 LOCK_COOL = 3600               # пауза на монету после закрытого замка
+LEG_STOP = Decimal("0.03")     # человек закрыл одну сторону замка — стоп на оставшуюся: 3% от цены
 TRIG_TRAIL = Decimal("0.01")   # трейлинг 1% для лонга, оставшегося без шорта
 TRIG_BATCH = 12                # сколько монет обрабатывать за одну проверку, чтобы не задерживать якоря и тейки
 MIN_TURNOVER = 3e6             # оборот за сутки, USDT
@@ -270,6 +271,7 @@ LOG_KEEP = 1500
 
 # пояснение к записи журнала: первое совпавшее начало фразы
 WHY = (
+    ("стоп на ногу", "Від замка залишилась одна сторона. Бот поставив на неї стоп на біржі: 3% від ціни в той момент. Якщо ціна дійде туди, сторона закриється по ринку зі збитком. Стоп можна посунути чи зняти на Bybit, бот його не поверне."),
     ("помилка", "Запит до Bybit або сам бот дав помилку. Бот не зупиняється і повторить спробу за кілька секунд."),
     ("ДЕННИЙ ЛІМІТ", "Рахунок за добу (від 00:00 UTC) впав на 25%. Бот знімає ВСІ заявки і закриває ВСІ позиції на рахунку, включно з ручними та іншими ботами, і вимикається."),
     ("денний ліміт скинуто", "Ви натиснули кнопку скидання. Нові −25% рахуються від поточного балансу, тобто за добу можна втратити ще."),
@@ -290,7 +292,7 @@ WHY = (
     ("переставляю сітку", "Ціна пішла вниз від сітки на 0,6% і більше: продажі стоять надто далеко, їх буде поставлено ближче."),
     ("не вистачає депозиту", "Маржа всіх монет не може перевищити 90% рахунку, і на кожну потрібен запас під якір."),
     ("сітку не виставлено", "Біржа відхилила ордер або монета не підходить за мінімальним лотом. Її пропущено на 15 хвилин."),
-    ("тільки лонг", "Шорт уже закритий, а лонг від якоря залишився. Бот не закриває його в мінус і стоп не ставить: вирішуйте самі."),
+    ("тільки лонг", "Шорт уже закритий, а лонг від якоря залишився. Бот його сам не закриває, але ставить на нього стоп."),
     ("трейлінг", "На лонг поставлено трейлінг-стоп: він піднімається за ціною і закриває лонг, коли вона відкотиться від максимуму."),
     ("новий день", "О 00:00 UTC бот запам'ятовує баланс: від нього рахується денний ліміт −25%."),
 )
@@ -623,8 +625,13 @@ class ShortBot:
                      for name, p in (("Шорт", short), ("Лонг", long_)) if p]
             if short and long_ and Decimal(short["size"]) != Decimal(long_["size"]):
                 lines.append("Сторони різного розміру: різницю бот не закриває, вона без захисту.")
-            lines.append("Вихід тільки вручну (або «СТОП»)." if short and long_ else
-                         "Увага: залишилась одна сторона без захисту, бот її не чіпає.")
+            if short and long_:
+                lines.append("Вихід тільки вручну (або «СТОП»). Закриєте одну сторону — поставлю стоп на другу.")
+            else:
+                left = short or long_
+                has = left and Decimal(left.get("stopLoss") or "0") > 0
+                lines.append(f"Залишилась одна сторона, стоп: {left['stopLoss']}" if has else
+                             "Увага: залишилась одна сторона, стопа на біржі зараз немає.")
         elif short:
             mark = short.get("markPrice")
             value = float(short["size"]) * float(mark or short["avgPrice"])
@@ -648,6 +655,34 @@ class ShortBot:
                                                 "tpslMode": "Full", "trailingStop": str(dist)}, ("34040",))
         self.say(f"{sym}: лонг {pos['size']}, трейлінг {dist}")
 
+    def leg_stop(self, sym, slot, pos, idx):
+        """От замка осталась одна сторона: один раз поставить на неё стоп. Чужой/передвинутый стоп не трогаем."""
+        if slot.get("leg") or time.time() - slot.get("leg_try", 0) < 30:
+            return
+        slot["leg_try"] = time.time()
+        name = "шорт" if idx == SHORT else "лонг"
+        if Decimal(pos.get("stopLoss") or "0") > 0:
+            slot["leg"] = True
+            self.save()
+            return self.say(f"{sym}: залишився {name} {pos['size']}, на ньому вже є стоп {pos['stopLoss']}, не міняю")
+        price, tick = self.api.price(sym), self.tick_of(sym)
+        liq = Decimal(pos.get("liqPrice") or "0")
+        if idx == SHORT:
+            stop = price * (1 + LEG_STOP)
+            if 0 < liq * (1 - STEP) < stop:          # стоп обязан сработать раньше ликвидации
+                stop = liq * (1 - STEP)
+        else:
+            stop = price * (1 - LEG_STOP)
+            if liq * (1 + STEP) > stop:
+                stop = liq * (1 + STEP)
+        stop = q(stop, tick, up=idx == LONG)
+        self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": idx,
+                                                "tpslMode": "Full", "stopLoss": str(stop), "slTriggerBy": "LastPrice",
+                                                "slOrderType": "Market"}, ("34040",))
+        slot["leg"] = True
+        self.save()
+        self.say(f"{sym}: стоп на ногу: залишився {name} {pos['size']}, стоп {stop} (ціна зараз {price})")
+
     def manage(self, sym, slot, orders, pos):
         mine = [o for o in orders if str(o.get("orderLinkId") or "").startswith(PREFIX)]
         sells = [o for o in mine if kind(o) == "ss1g"]
@@ -666,8 +701,12 @@ class ShortBot:
                 return
             anchors = []
         if slot.get("lock"):                         # замок держим и не трогаем: выходит из него только человек
-            if short or long_:
+            if short and long_:
+                if slot.pop("leg", None):            # вторую сторону открыли снова — потом стоп поставим заново
+                    self.save()
                 return
+            if short or long_:
+                return self.leg_stop(sym, slot, short or long_, SHORT if short else LONG)
             return self.drop(sym, "замок закрито, місце вільне", cool=LOCK_COOL)
         if short and long_:                          # якорь сработал — замок
             self.cancel(sym, sells + takes + anchors)
@@ -682,7 +721,7 @@ class ShortBot:
             self.cancel(sym, mine)
             slot.update(had=True, lock=True)
             self.save()
-            return self.say(f"⚠ {sym}: залишився тільки лонг {long_['size']} без стопа. Не чіпаю, закрийте вручну")
+            return self.say(f"⚠ {sym}: залишився тільки лонг {long_['size']}")
         if short:
             if not slot.get("had"):
                 slot["had"] = True
@@ -1023,7 +1062,7 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <details><summary>Як працює бот</summary>
 <p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі трохи вище ціни (разом до 150 USDT на монету, максимальне плече).</p>
 <p>2. Коли продажі виконуються, відкривається шорт. Тейк на 3% нижче середньої ціни фіксує прибуток.</p>
-<p>3. На 3% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну; замки стоять окремо і не займають 10 робочих місць, але гроші в них зайняті.</p>
+<p>3. На 3% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну. Якщо закриєте одну сторону, на другу бот поставить стоп 3% від ціни; замки стоять окремо і не займають 10 робочих місць, але гроші в них зайняті.</p>
 <p>4. Якщо рахунок за добу впав на 25%, знімається і закривається все на рахунку, бот вимикається.</p>
 </details>
 <nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-hist">Угоди 24 год</button><button id="t-test">Перевірка</button></nav>
