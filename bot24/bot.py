@@ -1008,13 +1008,18 @@ class ShortBot:
                   "follow": float(FOLLOW), "idle": IDLE_SEC, "cooldown": COOLDOWN, "slots": MAX_SLOTS,
                   "pump_skip": PUMP_SKIP, "lock_cool": LOCK_COOL}
         try:
-            result = backtest.run(self.pub, self.top(), params, lambda text: self.test.update(progress=text))
+            result = backtest.run(self.pub, self.top(), params, lambda text: self.test.update(progress=text),
+                                  now=(float(TP), float(ANCHOR)))
             result.update(now={"tp": float(TP), "gap": float(ANCHOR)}, pos=float(POS))
             for r in result["rows"]:            # в журнал сервера Railway
                 print(f"перевірка {result['days']}д {result['coins']} монет: тейк {r['tp']:.1%} якір {r['gap']:.0%}: "
                       f"тейків {r['takes']} {r['take_sum']:+.2f}, замків {r['locks']} {-r['lock_sum']:+.2f}, "
                       f"відкриті {r['open_n']} {r['open_sum']:+.2f}, разом {r['total']:+.2f} "
                       f"(половини {r['first']:+.2f} / {r['second']:+.2f})", flush=True)
+            for f in result["filters"]:
+                print(f"фільтр {result['long_days']}д: {f['name']}: разом {f['total']:+.2f}, по тижнях "
+                      + " / ".join(f"{x:+.2f}" for x in f["weeks"])
+                      + f", тейків {f['takes']}, замків {f['locks']}, годин на добу {f['hours']}", flush=True)
             self.test.update(result=result)
             os.makedirs(DATA_DIR, exist_ok=True)
             with open(TEST_PATH, "w", encoding="utf-8") as f:
@@ -1107,6 +1112,9 @@ function showTest(p,j){p.textContent="";const go=el("button",j.running?"Раху
  if(j.error)p.append(el("p","не вдалося: "+j.error,"err"));
  const R=j.result;if(!R){p.append(el("p","Результатів ще немає.","mut"));return}
  const near=(a,b)=>Math.abs(a-b)<1e-9,find=(tp,gap)=>R.rows.find(r=>near(r.tp,tp)&&near(r.gap,gap)),isNow=r=>near(r.tp,R.now.tp)&&near(r.gap,R.now.gap);
+ if(R.filters&&R.filters.length){p.append(el("h3","Коли не торгувати: "+R.long_days+" день, ваші налаштування"));
+  for(const f of R.filters)p.append(card(f.name,sign(f.total),tone(f.total),["по тижнях: "+f.weeks.map(x=>sign(x,0)).join(" / "),
+   "тейків: "+f.takes+", замків: "+f.locks+", торгує ~"+f.hours+" год на добу"]))}
  p.append(el("h3","Підсумок за "+R.days+" днів, USDT"));
  const tb=el("table"),head=el("tr");head.append(el("th","якір\\\\тейк"));for(const tp of R.takes)head.append(el("th",pct(tp)));tb.append(head);
  for(const gap of R.gaps){const tr=el("tr");tr.append(el("th",pct(gap)));

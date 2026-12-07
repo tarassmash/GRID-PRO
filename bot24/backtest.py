@@ -7,12 +7,13 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 DAYS = 7
+LONG_DAYS = 21                                # фільтри за часом і біткоїном порівнюємо на довшому відрізку
 COINS = 150                                   # стільки ж, скільки переглядає бот
 TAKES = (0.004, 0.008, 0.015, 0.02, 0.03, 0.05)
 GAPS = (0.02, 0.03, 0.04, 0.05, 0.08, 0.1, 0.12, 0.2, 0.3)        # якір вище верхнього продажу
 MAKER, TAKER = 0.0004, 0.0011                 # комісії цього рахунку (видно в угодах Bybit)
 NAN = float("nan")
-VERSION = 9                                   # змінилась модель — старий збережений результат перерахувати
+VERSION = 10                                   # змінилась модель — старий збережений результат перерахувати
 
 
 def load(pub, sym, start, n):
@@ -79,7 +80,38 @@ class Slot:
         return self.cost - self.size * price - self.fees - self.size * price * MAKER if self.size else 0.0
 
 
-def simulate(data, scored, n, tp, gap, p):
+def filters(btc, start, n):
+    """[(назва, bytearray: 1 — у цю хвилину можна тримати порожні сітки і ставити нові)]. Час — мадридський (UTC+1)."""
+    close = btc[3]
+
+    def when(t):                                    # (день тижня 0=пн, хвилина доби) за Мадридом, узимку
+        sec = start + (t + 1) * 60 + 3600
+        return (sec // 86400 + 3) % 7, sec % 86400 // 60
+
+    def night(t):
+        return when(t)[1] < 8 * 60
+
+    def newyork(t):
+        day, minute = when(t)
+        return day < 5 and 15 * 60 + 30 <= minute < 19 * 60 + 30
+
+    def change(t, w):
+        if t < w or close[t] != close[t] or close[t - w] != close[t - w]:
+            return 0.0
+        return close[t] / close[t - w] - 1
+
+    rules = (("без фільтра", lambda t: False),
+             ("без ночі (00:00–08:00)", night),
+             ("без Нью-Йорка (15:30–19:30, будні)", newyork),
+             ("без ночі і без Нью-Йорка", lambda t: night(t) or newyork(t)),
+             ("біткоїн: пауза, якщо +0,5% за годину", lambda t: change(t, 60) > 0.005),
+             ("біткоїн: пауза, якщо +1% за 2 години", lambda t: change(t, 120) > 0.01),
+             ("біткоїн: торгувати тільки коли падає за годину", lambda t: change(t, 60) >= 0),
+             ("ніч + Нью-Йорк + біткоїн 0,5%", lambda t: night(t) or newyork(t) or change(t, 60) > 0.005))
+    return [(name, bytearray(0 if stop(t) else 1 for t in range(n))) for name, stop in rules]
+
+
+def simulate(data, scored, n, tp, gap, p, allow=None, marks=()):
     """data: [(open, high, low, close)], scored: оцінки монет. Гроші не обмежені.
 
     Замок рахується як зафіксований мінус, а монета через p["lock_cool"] знову доступна — інакше за тиждень
@@ -89,6 +121,7 @@ def simulate(data, scored, n, tp, gap, p):
     slots, cool = {}, {}
     takes = take_sum = locks = lock_sum = 0
     mid, half = n // 2, 0.0
+    at = {}
     for t in range(30, n):
         for ci in list(slots):
             o, h, lo, c = data[ci]
@@ -129,7 +162,10 @@ def simulate(data, scored, n, tp, gap, p):
                 cool[ci] = t + cooldown
             elif c[t] < s.levels[0] * (1 - p["first"] - p["follow"]):
                 slots[ci] = Slot(c[t], t, gap, p)
-        if len(slots) < p["slots"]:
+        if allow is not None and not allow[t]:          # пауза: порожні сітки зняти, відкриті шорти лишити
+            for ci in [ci for ci, s in slots.items() if not s.size]:
+                del slots[ci]
+        elif len(slots) < p["slots"]:
             free = [(sc[t], ci) for ci, sc in enumerate(scored)
                     if sc[t] >= 0 and ci not in slots and cool.get(ci, 0) <= t]
             free.sort(reverse=True)
@@ -137,16 +173,19 @@ def simulate(data, scored, n, tp, gap, p):
                 slots[ci] = Slot(data[ci][3][t], t, gap, p)
         if t == mid:
             half = take_sum - lock_sum + sum(s.floating(s.last) for s in slots.values())
+        if t in marks:
+            at[t] = take_sum - lock_sum + sum(s.floating(s.last) for s in slots.values())
     open_n = sum(1 for s in slots.values() if s.size)
     open_sum = sum(s.floating(s.last) for s in slots.values())
     total = take_sum - lock_sum + open_sum
-    return {"tp": tp, "gap": gap, "takes": takes, "take_sum": round(take_sum, 2), "locks": locks,
+    points = [0.0] + [at[m] for m in marks if m in at] + [total]
+    return {"parts": [round(b - a, 2) for a, b in zip(points, points[1:])], "tp": tp, "gap": gap, "takes": takes, "take_sum": round(take_sum, 2), "locks": locks,
             "lock_sum": round(lock_sum, 2), "open_n": open_n, "open_sum": round(open_sum, 2),
             "total": round(total, 2), "first": round(half, 2), "second": round(total - half, 2)}
 
 
-def run(pub, symbols, p, progress=lambda text: None):
-    n = DAYS * 24 * 60
+def run(pub, symbols, p, progress=lambda text: None, now=None):
+    n = LONG_DAYS * 24 * 60
     start = (int(time.time()) // 60 - n) * 60       # тільки закриті хвилини
     symbols, data, done = symbols[:COINS], [], [0]
 
@@ -163,6 +202,19 @@ def run(pub, symbols, p, progress=lambda text: None):
         data = [c for c in ex.map(one, symbols) if c]
     if len(data) < len(symbols) // 2 or not data:
         raise RuntimeError(f"Bybit віддав історію лише по {len(data)} з {len(symbols)} монет, спробуйте пізніше")
+    compare = []
+    if now:                                         # now = (тейк, якір) бота: порівняти фільтри на всьому відрізку
+        progress("порівнюю фільтри за часом і біткоїном")
+        full = [scores(c, p["pump_skip"]) for c in data]
+        week = 7 * 24 * 60
+        for name, allow in filters(load(pub, "BTCUSDT", start, n), start, n):
+            r = simulate(data, full, n, now[0], now[1], p, allow, marks=(week, 2 * week))
+            compare.append({"name": name, "total": r["total"], "weeks": r["parts"], "takes": r["takes"],
+                            "locks": r["locks"], "hours": round(sum(allow) / n * 24, 1)})
+            time.sleep(0.05)
+        del full
+    n = DAYS * 24 * 60                              # таблиця тейків і якорів — як і раніше за останні 7 днів
+    data = [tuple(col[-n:] for col in c) for c in data]
     progress("рахую оцінки монет")
     scored = [scores(c, p["pump_skip"]) for c in data]
     rows = []
@@ -172,4 +224,4 @@ def run(pub, symbols, p, progress=lambda text: None):
             rows.append(simulate(data, scored, n, tp, gap, p))
             time.sleep(0.05)                        # віддати час торговому потоку
     return {"v": VERSION, "t": int(time.time()), "days": DAYS, "coins": len(data), "takes": list(TAKES), "gaps": list(GAPS),
-            "rows": rows}
+            "rows": rows, "filters": compare, "long_days": LONG_DAYS}
