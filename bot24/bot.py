@@ -223,7 +223,7 @@ LEVELS = 4                     # Sell-лимиток в сетке
 FIRST = Decimal("0.0005")      # первая Sell: на 0.05% выше цены
 STEP = Decimal("0.003")        # шаг между Sell: 0.3%; якорь (buy stop) — ещё на шаг выше верхней Sell
 ANCHOR = Decimal("0.05")       # якорь (buy stop) на 5% выше верхнего Sell — только настоящий памп
-TP = Decimal("0.008")          # тейк всего шорта: 0.4% ниже средней
+TP = Decimal("0.008")          # тейк всего шорта: 0.8% ниже средней
 FOLLOW = Decimal("0.006")      # цена ушла вниз от нижней Sell, а позиции нет — переставить сетку
 IDLE_SEC = 15 * 60
 COOLDOWN = 15 * 60
@@ -628,7 +628,7 @@ class ShortBot:
             title = "чекає на ціну, позиції немає"
             lines = ["Лімітні продажі: " + (waiting or "ставляться"), f"Якір: {anchor}",
                      f"Якщо жоден не виконається ще ≈{left} хв, візьму іншу монету"]
-        return {"symbol": sym, "title": title, "lines": lines, "pnl": pnl}
+        return {"symbol": sym, "title": title, "lines": lines, "pnl": pnl, "lock": bool(slot.get("lock") or (short and long_))}
 
     def trail(self, sym, pos):
         tick = self.tick_of(sym)
@@ -718,14 +718,18 @@ class ShortBot:
             self.cancel(sym, sells + anchors)       # на следующей проверке сетка встанет у новой цены
             self.say(f"{sym}: ціна пішла вниз, переставляю сітку")
 
+    def working(self):
+        """Занятые рабочие места: замки своих мест не занимают."""
+        return sum(1 for x in self.st["slots"].values() if not x.get("lock")) + len(self.st["trig"])
+
     def fill_slots(self, orders, positions, budget, available):
         used = sum((Decimal(x["margin"]) for x in self.st["slots"].values()), Decimal(0))
         now, placed = time.time(), 0
         short_of_money = 0
-        if len(self.st["slots"]) + len(self.st["trig"]) >= MAX_SLOTS:
-            self.note = f"Усі {MAX_SLOTS} місць зайняті, нові монети не беру."
+        if self.working() >= MAX_SLOTS:
+            self.note = f"Усі {MAX_SLOTS} робочих місць зайняті, нові монети не беру. Замки місць не займають."
         for sym in self.candidates():
-            if len(self.st["slots"]) + len(self.st["trig"]) >= MAX_SLOTS or placed >= PER_STEP or not self.st["enabled"]:
+            if self.working() >= MAX_SLOTS or placed >= PER_STEP or not self.st["enabled"]:
                 return
             if sym in self.st["slots"] or sym in self.st["trig"] or sym in positions or sym in orders \
                     or self.st["cool"].get(sym, 0) > now:
@@ -751,7 +755,7 @@ class ShortBot:
                 if sym not in self.st["slots"]:
                     continue
             used, available, placed = used + margin, available - margin, placed + 1
-        if not short_of_money and len(self.st["slots"]) + len(self.st["trig"]) < MAX_SLOTS:
+        if not short_of_money and self.working() < MAX_SLOTS:
             self.note = "Вільні місця є, але зараз немає більше монет, що підходять (ліквідні, без пампу, не на паузі)."
 
     # ---------- триггеры пробоя убраны: остаются только якоря над шорт-сетками ----------
@@ -962,7 +966,7 @@ nav button.sel{background:#232b38;color:#fff}
 .card{text-align:left;border:1px solid #232833;border-radius:12px;padding:10px 12px;margin:8px 0;font-size:13px;overflow-wrap:break-word}
 .head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;font-size:15px}
 .head b{min-width:0}.head span{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
-.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
+h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
@@ -971,7 +975,7 @@ nav button.sel{background:#232b38;color:#fff}
 <details><summary>Як працює бот</summary>
 <p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі трохи вище ціни (разом до 50 USDT на монету, максимальне плече).</p>
 <p>2. Коли продажі виконуються, відкривається шорт. Тейк на 0,8% нижче середньої ціни фіксує прибуток.</p>
-<p>3. На 5% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну; замок займає одне з 10 місць.</p>
+<p>3. На 5% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну; замки стоять окремо і не займають 10 робочих місць, але гроші в них зайняті.</p>
 <p>4. Якщо рахунок за добу впав на 25%, знімається і закривається все на рахунку, бот вимикається.</p>
 </details>
 <nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-hist">Угоди 24 год</button></nav>
@@ -995,7 +999,11 @@ function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.e
  const p=$("p-now");p.textContent="";
  if(S.note)p.append(card("Що відбувається","","",[S.note],S.checked?"остання перевірка біржі: "+when(S.checked):""));
  if(S.armed)p.append(card("Старі тригери","","",["знімаю, залишилось "+S.armed]));
- for(const c of S.now)p.append(card(c.symbol+" · "+c.title,c.pnl?sign(c.pnl,3):"",tone(c.pnl),c.lines))}
+ const add=c=>p.append(card(c.symbol+" · "+c.title,c.pnl?sign(c.pnl,3):"",tone(c.pnl),c.lines));
+ const work=S.now.filter(c=>!c.lock),locks=S.now.filter(c=>c.lock);
+ if(S.now.length)p.append(el("h3","Робочі боти: "+work.length+" з 10"));work.forEach(add);
+ if(locks.length){const sum=locks.reduce((a,c)=>a+c.pnl,0);
+  p.append(el("h3","🔒 Замки окремо: "+locks.length+" · разом "+sign(sum)+" USDT"));locks.forEach(add)}}
 async function get(u){const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
 async function poll(){try{S=await get("/api/status");show()}catch(e){$("err").textContent="немає звʼязку з сервером"}}
 async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name);
