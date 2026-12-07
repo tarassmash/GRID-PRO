@@ -12,6 +12,7 @@ ON_SERVER = bool(os.environ.get("PORT") or os.environ.get("RAILWAY_ENVIRONMENT")
 PORT = int(os.environ.get("PORT") or 8765)
 DATA_DIR = os.environ.get("DATA_DIR") or (os.path.isdir("/data") and "/data") or os.path.dirname(os.path.abspath(__file__))
 STATE_PATH = os.path.join(DATA_DIR, "short_state.json")
+LOG_PATH = os.path.join(DATA_DIR, "short_log.jsonl")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 KEY, SECRET = os.environ.get("BYBIT_API_KEY", ""), os.environ.get("BYBIT_API_SECRET", "")
 NETWORK = os.environ.get("BYBIT_ENV") or "mainnet"
@@ -262,6 +263,54 @@ def need_margin(lev):
     return q(2 * POS * (1 / lev + Decimal("0.0012")), Decimal("0.01"), up=True)
 
 
+LOG_KEEP = 1500
+
+# пояснение к записи журнала: первое совпавшее начало фразы
+WHY = (
+    ("помилка", "Запит до Bybit або сам бот дав помилку. Бот не зупиняється і повторить спробу за кілька секунд."),
+    ("ДЕННИЙ ЛІМІТ", "Рахунок за добу (від 00:00 UTC) впав на 25%. Бот знімає ВСІ заявки і закриває ВСІ позиції на рахунку, включно з ручними та іншими ботами, і вимикається."),
+    ("денний ліміт скинуто", "Ви натиснули кнопку скидання. Нові −25% рахуються від поточного балансу, тобто за добу можна втратити ще."),
+    ("позицію", "Спрацював денний ліміт: позиція закривається ринковим ордером за поточною ціною."),
+    ("знімаю заявок", "Денний ліміт: знімаються всі заявки на монеті. Мітка показує, хто їх ставив (ss1 — цей бот)."),
+    ("запущено", "Бот увімкнено: він вибирає рухливі монети без пампу і ставить на них Sell-сітки."),
+    ("СТОП", "Ви натиснули СТОП: бот знімає свої ордери і закриває свої позиції по ринку, збиток чи прибуток фіксується."),
+    ("Sell-сітка", "Поставлено 4 лімітні продажі трохи вище ціни. Поки ціна до них не дійшла, позиції немає. Вище стоїть якір (buy stop) на випадок пампу."),
+    ("тейк", "Частина лімітних продажів виконалась: відкрито шорт. Тейк — лімітна покупка нижче середньої ціни, вона фіксує прибуток. Якір захищає, якщо ціна піде вгору."),
+    ("закриваю замок", "Ціна виросла до якоря: купився лонг такого ж розміру. Бот закриває обидві сторони по ринку, збиток фіксується (це як стоп-лос)."),
+    ("замок закрито", "Місце і гроші звільнені. Цю монету бот годину не бере, щоб не шортити той самий памп."),
+    ("вже вище якоря", "Ціна проскочила рівень якоря раніше, ніж його вдалося поставити, тому шорт одразу закрито."),
+    ("якір ближче", "Біржа показує ліквідацію шорта нижче за звичайний рівень якоря, тому якір присунуто, щоб він спрацював раніше."),
+    ("результат угоди", "Фактичний результат за даними Bybit, з урахуванням комісій."),
+    ("позиція закрита", "Позиції на біржі більше немає: спрацював тейк, ліквідація або її закрили вручну. Точний результат — у записі «результат угоди» та на вкладці «Угоди»."),
+    ("немає угод 15 хв", "За 15 хвилин ціна не дійшла до жодного продажу, тому монету замінено на іншу."),
+    ("переставляю сітку", "Ціна пішла вниз від сітки на 0,6% і більше: продажі стоять надто далеко, їх буде поставлено ближче."),
+    ("не вистачає депозиту", "Маржа всіх монет не може перевищити 90% рахунку, і на кожну потрібен запас під якір."),
+    ("сітку не виставлено", "Біржа відхилила ордер або монета не підходить за мінімальним лотом. Її пропущено на 15 хвилин."),
+    ("лонг", "Залишився тільки лонг від якоря: на нього ставиться трейлінг-стоп, щоб не залишати без захисту."),
+    ("пробійна", "Закрилася позиція, відкрита старим тригером пробою."),
+    ("новий день", "О 00:00 UTC бот запам'ятовує баланс: від нього рахується денний ліміт −25%."),
+)
+
+
+def why_of(text):
+    return next((why for key, why in WHY if key in text), "")
+
+
+def load_log():
+    try:
+        with open(LOG_PATH, encoding="utf-8") as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        return []
+    rows = []
+    for line in reversed(lines[-LOG_KEEP:]):       # новые сверху; оборванную строку пропускаем
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            pass
+    return rows
+
+
 def worth(o):
     """Стоимость неисполненной части лимитки, USDT."""
     return Decimal(o.get("leavesQty") or o["qty"]) * Decimal(o["price"])
@@ -272,15 +321,30 @@ class ShortBot:
         self.api, self.pub = api, pub or Bybit("", "", "mainnet", "linear")
         self.lock = threading.RLock()
         self.st = load_state()
-        self.log, self.view, self.error = [], {"equity": None, "positions": [], "armed": 0}, ""
+        self.log, self.view, self.error = load_log(), {"equity": None, "positions": [], "armed": 0}, ""
+        self.note, self._hist, self._hist_t, self._written = "", None, 0, len(self.log)
         self.wake = threading.Event()
         self.budget = Decimal(0)
         self._inst, self._inst_t, self._scan, self._scan_t, self._top, self._top_t = {}, 0, [], 0, [], 0
 
     def say(self, text):
         print(time.strftime("%H:%M:%S"), text, flush=True)
-        self.log.insert(0, {"t": int(time.time()), "text": text})
-        del self.log[40:]
+        row = {"t": int(time.time()), "text": text, "why": why_of(text)}
+        with self.lock:
+            self.log.insert(0, row)
+            del self.log[LOG_KEEP:]
+            try:                             # журнал переживает перезапуски; сбой диска не должен мешать торговле
+                os.makedirs(DATA_DIR, exist_ok=True)
+                self._written += 1
+                if self._written > 2 * LOG_KEEP:
+                    with open(LOG_PATH, "w", encoding="utf-8") as f:
+                        f.writelines(json.dumps(x, ensure_ascii=False) + "\n" for x in reversed(self.log))
+                    self._written = len(self.log)
+                else:
+                    with open(LOG_PATH, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            except OSError as e:
+                print("журнал не записано:", e, flush=True)
 
     def save(self):
         with self.lock:
@@ -481,21 +545,83 @@ class ShortBot:
         if used + margin > self.budget:         # без запаса маржи якорю нечем будет купить
             raise BybitError("не вистачає депозиту на сітку з якорем")
         slot["margin"] = str(margin)
+        slot["born"] = time.time()
         self.hedge(sym, lev)
         top = q(rows[-1][0] * (1 + ANCHOR), self.tick_of(sym), up=True)
         self.anchor(sym, sum(qty for _, qty in rows), top)       # якорь раньше сетки: без защиты не продаём
         for price, qty in rows:
             self.order("g", sym, "Sell", qty, SHORT, price)
         slot.update(t=time.time(), low=str(rows[0][0]), anchor=str(top), gap=str(ANCHOR))
-        self.say(f"{sym}: Sell-сітка {len(rows)} ордерів + якір {top}, плече {lev:f}x")
+        self.say(f"{sym}: Sell-сітка {len(rows)} ордерів + якір {top}, плече {lev:f}x · продажі: "
+                 + ", ".join(f"{qty} по {price}" for price, qty in rows))
 
     def drop(self, sym, why, cool=COOLDOWN):
         """Убрать монету. Если пока снимали ордера открылась позиция — монета остаётся под присмотром."""
         self.cancel(sym, self.mine(sym))
         if self.positions().get(sym):
             return
+        slot = self.st["slots"].get(sym) or {}
         self.forget("slots", sym, cool)
         self.say(f"{sym}: {why}")
+        if slot.get("had"):
+            self.report(sym, slot.get("born") or slot.get("t", 0))
+
+    def closed(self, params):
+        return self.pages("/v5/position/closed-pnl", dict({"category": "linear", "limit": 100}, **params))
+
+    def report(self, sym, since):
+        """Записать в журнал, чем кончилась монета."""
+        try:
+            rows = self.closed({"symbol": sym, "startTime": int((since - 2) * 1000)})
+        except BybitError as e:
+            return self.say(f"{sym}: результат угоди не отримано: {e}")
+        if rows:
+            total = sum(float(r.get("closedPnl") or 0) for r in rows)
+            self.say(f"{sym}: результат угоди {total:+.4f} USDT (закриттів: {len(rows)})")
+
+    def history(self):
+        """Закрытые сделки всего счёта за сутки по данным Bybit."""
+        if self._hist is None or time.time() - self._hist_t > 20:
+            rows = self.closed({"startTime": int((time.time() - 86400 + 60) * 1000)})
+            trades = [{"t": int(r.get("updatedTime") or r.get("createdTime") or 0) // 1000, "symbol": r["symbol"],
+                       "side": "шорт" if r.get("side") == "Buy" else "лонг", "qty": r.get("closedSize") or r.get("qty"),
+                       "entry": r.get("avgEntryPrice"), "exit": r.get("avgExitPrice"),
+                       "fee": float(r.get("openFee") or 0) + float(r.get("closeFee") or 0),
+                       "pnl": float(r.get("closedPnl") or 0)} for r in rows]
+            trades.sort(key=lambda x: x["t"], reverse=True)
+            self._hist = {"count": len(trades), "wins": sum(1 for x in trades if x["pnl"] > 0),
+                          "plus": sum(x["pnl"] for x in trades if x["pnl"] > 0),
+                          "minus": sum(x["pnl"] for x in trades if x["pnl"] <= 0),
+                          "fees": sum(x["fee"] for x in trades), "trades": trades[:300]}
+            self._hist_t = time.time()
+        return self._hist
+
+    def describe(self, sym, slot, orders, pos):
+        """Что сейчас с монетой — словами и цифрами."""
+        mine = [o for o in orders if str(o.get("orderLinkId") or "").startswith(PREFIX)]
+        sells = sorted((o for o in mine if kind(o) == "ss1g"), key=lambda o: Decimal(o["price"]))
+        take = next((o["price"] for o in mine if kind(o) == "ss1t"), None)
+        anchor = next((o.get("triggerPrice") for o in mine if kind(o) == "ss1a"), slot.get("anchor"))
+        short, long_ = pos.get(SHORT), pos.get(LONG)
+        waiting = ", ".join(f"{o.get('leavesQty') or o['qty']} по {o['price']}" for o in sells)
+        pnl = sum(float(p.get("unrealisedPnl") or 0) for p in pos.values())
+        if slot.get("lock") or (short and long_):
+            title, lines = "закривається замок", ["Якір спрацював, бот закриває обидві сторони по ринку."]
+        elif short:
+            mark = short.get("markPrice")
+            value = float(short["size"]) * float(mark or short["avgPrice"])
+            title = f"відкрито шорт на {value:.2f} USDT"
+            lines = [f"Продано {short['size']} в середньому по {short['avgPrice']}" + (f", зараз ціна {mark}" if mark else ""),
+                     f"Тейк (прибуток): {take or 'ставиться'}"]
+            if anchor and mark and float(mark) > 0:
+                lines.append(f"Якір (вихід у мінус): {anchor}, це на {(float(anchor) / float(mark) - 1) * 100:+.2f}% від ціни")
+            lines.append("Ще чекають продажі: " + waiting if waiting else "Усі продажі сітки виконані або зняті")
+        else:
+            left = max(0, int((IDLE_SEC - (time.time() - slot.get("t", 0))) // 60))
+            title = "чекає на ціну, позиції немає"
+            lines = ["Лімітні продажі: " + (waiting or "ставляться"), f"Якір: {anchor}",
+                     f"Якщо жоден не виконається ще ≈{left} хв, візьму іншу монету"]
+        return {"symbol": sym, "title": title, "lines": lines, "pnl": pnl}
 
     def trail(self, sym, pos):
         tick = self.tick_of(sym)
@@ -587,10 +713,14 @@ class ShortBot:
             return self.drop(sym, "немає угод 15 хв — беру іншу монету")
         if self.api.price(sym) < Decimal(slot["low"]) * (1 - FOLLOW):
             self.cancel(sym, sells + anchors)       # на следующей проверке сетка встанет у новой цены
+            self.say(f"{sym}: ціна пішла вниз, переставляю сітку")
 
     def fill_slots(self, orders, positions, budget, available):
         used = sum((Decimal(x["margin"]) for x in self.st["slots"].values()), Decimal(0))
         now, placed = time.time(), 0
+        short_of_money = 0
+        if len(self.st["slots"]) >= MAX_SLOTS:
+            self.note = f"Усі {MAX_SLOTS} місць зайняті, нові монети не беру."
         for sym in self.candidates():
             if len(self.st["slots"]) >= MAX_SLOTS or placed >= PER_STEP or not self.st["enabled"]:
                 return
@@ -600,7 +730,12 @@ class ShortBot:
             try:
                 lev = Decimal(self.instruments()[sym]["leverageFilter"]["maxLeverage"])
                 margin = need_margin(lev)
-                if used + margin > budget or margin > available * Decimal("0.98") or not self.plan(sym):
+                if used + margin > budget or margin > available * Decimal("0.98"):
+                    short_of_money += 1
+                    self.note = (f"На частину монет не вистачає грошей: зайнято під маржу {used:.2f} з {budget:.2f} USDT "
+                                 f"(90% рахунку), вільно на біржі {available:.2f}.")
+                    continue
+                if not self.plan(sym):
                     continue
                 with self.lock:             # сначала запоминаем монету, потом ставим ордера
                     slot = self.st["slots"][sym] = {"margin": str(margin), "t": now, "low": "0"}
@@ -613,6 +748,8 @@ class ShortBot:
                 if sym not in self.st["slots"]:
                     continue
             used, available, placed = used + margin, available - margin, placed + 1
+        if not short_of_money and len(self.st["slots"]) < MAX_SLOTS:
+            self.note = "Вільні місця є, але зараз немає більше монет, що підходять (ліквідні, без пампу, не на паузі)."
 
     # ---------- триггеры пробоя убраны: остаются только якоря над шорт-сетками ----------
     def old_triggers(self, orders, positions):
@@ -673,6 +810,7 @@ class ShortBot:
             if self.st.get("day") != today:
                 self.st.update(day=today, day_equity=str(equity), locked=False)
                 self.save()
+                self.say(f"новий день {today}: баланс {equity:.2f}, ліміт спрацює на {equity * (1 - DAY_LOSS):.2f} USDT")
             base = Decimal(self.st["day_equity"])
             if not self.st.get("locked") and base > 0 and equity <= base * (1 - DAY_LOSS):
                 self.st.update(locked=True, enabled=False)
@@ -724,6 +862,7 @@ class ShortBot:
         bal = self.api.balances()
         if self.day_guard(bal):
             self.view = {"equity": float(bal["_equity"]) if "_equity" in bal else None, "positions": [], "armed": 0}
+            self.note = "Денний ліміт: торгівля заблокована, все знято і закрито."
             return
         orders = self.orders()              # сначала ордера, потом позиции: исполнение между запросами не потеряется
         positions = self.positions()
@@ -742,6 +881,7 @@ class ShortBot:
             self.old_triggers(orders, positions)
             self.unhedge(orders, positions)
         else:
+            self.note = "Бот вимкнений: нічого не відкриває. Натисніть «▶ SELL», щоб почати."
             self.close_all(orders)
             if not self.st["slots"] and not self.st["trig"]:
                 self.unhedge(orders, positions)
@@ -756,7 +896,9 @@ class ShortBot:
             p = positions.get(sym, {}).get(LONG)
             if p:
                 rows.append({"symbol": sym, "text": "пробій, лонг " + p["size"], "pnl": float(p.get("unrealisedPnl") or 0)})
-        self.view = {"equity": float(equity), "positions": rows,
+        now = [self.describe(sym, slot, orders.get(sym, []), positions.get(sym, {})) for sym, slot in self.st["slots"].items()]
+        self.view = {"equity": float(equity), "positions": rows, "now": now,
+                     "available": float(available), "checked": int(time.time()),
                      "armed": sum(1 for t in self.st["trig"].values() if not t.get("had"))}
 
     def run(self):
@@ -778,13 +920,15 @@ class ShortBot:
     def status(self):
         eq, start = self.view["equity"], self.st.get("start_equity")
         day = self.st.get("day_equity")
-        return {"locked": bool(self.st.get("locked")),
+        return {"note": self.note, "now": self.view.get("now", []), "checked": self.view.get("checked"),
+                "available": self.view.get("available"), "day_start": float(day) if day else None,
+                "locked": bool(self.st.get("locked")),
                 "limit": float(Decimal(day) * (1 - DAY_LOSS)) if day else None,
                 "enabled": self.st["enabled"],
                 "closing": not self.st["enabled"] and bool(self.st["slots"] or self.st["trig"]),
                 "equity": eq, "result": eq - float(start) if eq is not None and start else None,
                 "positions": self.view["positions"], "armed": self.view["armed"],
-                "error": self.error, "log": self.log[:15],
+                "error": self.error,
                 "blocked": "Денний ліміт -25% спрацював. Торгівля заблокована до 00:00 UTC" if self.st.get("locked") else
                            "STOP_ALL=1 у змінних Railway" if STOP_ALL else
                            "немає ключів Bybit" if not (KEY and SECRET) else
@@ -795,35 +939,67 @@ class ShortBot:
 PAGE = """<!doctype html><html lang="uk"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Шорт-бот</title><style>
 body{margin:0;background:#0e1116;color:#e8eaed;font:16px/1.45 system-ui,sans-serif}
-main{max-width:440px;margin:0 auto;padding:24px 16px;text-align:center}
-#b{width:100%;padding:34px 8px;font-size:28px;font-weight:700;border:0;border-radius:18px;color:#fff;background:#d93a49;cursor:pointer}
-#b.on{background:#4a5160}#r{width:100%;margin-top:12px;padding:18px 8px;font-size:19px;font-weight:700;border:2px solid #e0a526;border-radius:14px;background:none;color:#e0a526;cursor:pointer}#b:disabled{opacity:.45}
-.eq{font-size:34px;margin:22px 0 0}.mut{color:#8b93a1;font-size:13px}
-ul{list-style:none;padding:0;text-align:left}li{padding:8px 0;border-bottom:1px solid #232833;display:flex;justify-content:space-between;gap:8px}
-#log li{font-size:13px;color:#aab1bd;display:block}.err{color:#ff7b86}
+main{max-width:640px;margin:0 auto;padding:20px 14px;text-align:center}
+#b{width:100%;padding:28px 8px;font-size:28px;font-weight:700;border:0;border-radius:18px;color:#fff;background:#d93a49;cursor:pointer}
+#b.on{background:#4a5160}#r{width:100%;margin-top:12px;padding:16px 8px;font-size:19px;font-weight:700;border:2px solid #e0a526;border-radius:14px;background:none;color:#e0a526;cursor:pointer}#b:disabled{opacity:.45}
+.eq{font-size:34px;margin:18px 0 0}.mut{color:#8b93a1;font-size:13px}.err{color:#ff7b86}
+.plus{color:#4cc38a}.minus{color:#ff7b86}
+nav{display:flex;gap:6px;margin:16px 0 8px}nav button{flex:1;padding:11px 4px;border:1px solid #2c3340;border-radius:10px;background:none;color:#aab1bd;font-size:15px;cursor:pointer}
+nav button.sel{background:#232b38;color:#fff}
+.card{text-align:left;border:1px solid #232833;border-radius:12px;padding:10px 12px;margin:8px 0;font-size:13px;overflow-wrap:anywhere}
+.head{display:flex;justify-content:space-between;gap:8px;font-size:15px}
+.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 10 монет по 50 USDT · шорт-сітка з якорем (при пампі позиція закривається) · <b>можна втратити гроші</b></p>
-<div class="eq" id="eq">—</div><div class="mut" id="res"></div><p class="err" id="err" role="alert"></p>
-<div class="mut" id="lim"></div><ul id="pos"></ul><ul id="log"></ul></main><script>
-const $=i=>document.getElementById(i);let S=null;
-const li=(ul,a,b)=>{const e=document.createElement("li");for(const t of [a,b]){if(t===undefined)continue;const s=document.createElement("span");s.textContent=t;e.append(s)}$(ul).append(e)};
+<div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
+<details><summary>Як працює бот</summary>
+<p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі трохи вище ціни (разом до 50 USDT на монету, максимальне плече).</p>
+<p>2. Коли продажі виконуються, відкривається шорт. Тейк на 0,4% нижче середньої ціни фіксує прибуток.</p>
+<p>3. На 2% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, бот закриває позицію зі збитком і бере іншу монету.</p>
+<p>4. Якщо рахунок за добу впав на 25%, знімається і закривається все на рахунку, бот вимикається.</p>
+</details>
+<nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-hist">Угоди 24 год</button></nav>
+<section id="p-now"></section><section id="p-log" hidden></section><section id="p-hist" hidden></section>
+</main><script>
+const $=i=>document.getElementById(i);let S=null,tab="now";
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
+const sign=(v,d=2)=>(v>0?"+":"")+v.toFixed(d), tone=v=>v>0?"plus":v<0?"minus":"";
+const when=t=>new Date(t*1000).toLocaleString("uk-UA",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+function card(left,right,rcls,lines,why){const c=el("div",undefined,"card"),h=el("div",undefined,"head");
+ h.append(el("b",left));if(right)h.append(el("span",right,rcls));c.append(h);
+ for(const t of lines||[])c.append(el("div",t));if(why)c.append(el("div",why,"why"));return c}
 function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.enabled?"on":"";
  $("r").hidden=!S.locked;
  b.textContent=S.closing?"ЗАКРИВАЮ…":S.enabled?"■ СТОП і закрити все":"▶ SELL";
  $("eq").textContent=S.equity==null?"—":S.equity.toFixed(2)+" USDT";
- $("res").textContent=S.result==null?"":"з моменту запуску: "+(S.result>=0?"+":"")+S.result.toFixed(2)+" USDT";
- $("lim").textContent=S.limit==null?"":"денний ліміт −25%: все зупиниться на "+S.limit.toFixed(2)+" USDT";
- $("err").textContent=[S.blocked,S.error].filter(Boolean).join(" · ");$("pos").textContent="";$("log").textContent="";
- if(S.armed)li("pos","знімаю старі тригери","залишилось "+S.armed);
- for(const p of S.positions)li("pos",p.symbol,p.text+(p.pnl?" · "+p.pnl.toFixed(2):""));
- for(const l of S.log)li("log",new Date(l.t*1000).toLocaleTimeString()+"  "+l.text)}
-async function poll(){try{const r=await fetch("/api/status");S=await r.json();show()}catch(e){$("err").textContent="немає звʼязку з сервером"}}
+ $("res").textContent=[S.result==null?"":"з моменту запуску: "+sign(S.result)+" USDT",S.available==null?"":"вільно: "+S.available.toFixed(2)].filter(Boolean).join(" · ");
+ $("lim").textContent=S.limit==null?"":"денний ліміт: старт доби "+S.day_start.toFixed(2)+", все зупиниться на "+S.limit.toFixed(2)+" USDT"+
+   (S.equity>S.limit?" (залишилось "+(S.equity-S.limit).toFixed(2)+")":"");
+ $("err").textContent=[S.blocked,S.error].filter(Boolean).join(" · ");
+ const p=$("p-now");p.textContent="";
+ if(S.note)p.append(card("Що відбувається","","",[S.note],S.checked?"остання перевірка біржі: "+when(S.checked):""));
+ if(S.armed)p.append(card("Старі тригери","","",["знімаю, залишилось "+S.armed]));
+ for(const c of S.now)p.append(card(c.symbol+" · "+c.title,c.pnl?sign(c.pnl,3):"",tone(c.pnl),c.lines))}
+async function get(u){const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
+async function poll(){try{S=await get("/api/status");show()}catch(e){$("err").textContent="немає звʼязку з сервером"}}
+async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name);
+ try{
+  if(name==="log"){const j=await get("/api/log");p.textContent="";
+   if(!j.log.length)p.append(el("p","Записів ще немає. Журнал ведеться з цього оновлення; раніші угоди дивіться на вкладці «Угоди».","mut"));
+   for(const l of j.log){const c=el("div",undefined,"card");c.append(el("div",when(l.t),"mut"),el("div",l.text));if(l.why)c.append(el("div",l.why,"why"));p.append(c)}}
+  else{const h=await get("/api/history");p.textContent="";const total=h.plus+h.minus;
+   p.append(card("Разом за 24 години",sign(total)+" USDT",tone(total),["закриттів: "+h.count+", з прибутком: "+h.wins,
+     "прибуткові: "+sign(h.plus)+" · збиткові: "+sign(h.minus),"комісії (вже враховані): "+h.fees.toFixed(2)],
+     "За даними Bybit по всьому рахунку, включно з іншими ботами та ручними угодами."));
+   for(const t of h.trades)p.append(card(t.symbol+" · "+t.side,sign(t.pnl,3),tone(t.pnl),[when(t.t)+" · кількість "+t.qty,"вхід "+t.entry+" → вихід "+t.exit]))}
+ }catch(e){p.textContent="";p.append(el("p","не вдалося завантажити: "+e.message,"err"))}}
+for(const name of ["now","log","hist"])$("t-"+name).onclick=()=>{tab=name;for(const n of ["now","log","hist"]){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
 $("b").onclick=async()=>{$("b").disabled=true;await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.enabled})});poll()};
 $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і знову торгувати? Можна втратити ще 25% і більше."))return;
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});poll()};
-poll();setInterval(poll,3000);
+poll();setInterval(poll,3000);setInterval(more,15000);
 </script></body></html>"""
 
 BOT = None
@@ -864,6 +1040,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, PAGE.encode(), "text/html; charset=utf-8")
         if self.path == "/api/status":
             return self._send(200, BOT.status())
+        if self.path == "/api/log":
+            with BOT.lock:
+                return self._send(200, {"log": BOT.log[:500]})
+        if self.path == "/api/history":
+            try:
+                return self._send(200, BOT.history())
+            except BybitError as e:
+                return self._send(502, {"error": str(e)})
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
