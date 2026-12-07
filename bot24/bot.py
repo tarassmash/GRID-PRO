@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Бот Bybit с одной кнопкой: шорт-сетки с якорем (buy stop = замок), 24/7.
 
-До 50 монет, позиция по каждой не больше 300 USDT. Все ордера лежат на бирже (префикс orderLinkId "ss1"), список своих монет — в
+До 10 монет, позиция по каждой не больше 50 USDT. Все ордера лежат на бирже (префикс orderLinkId "ss1"), список своих монет — в
 /data/short_state.json, поэтому после перезапуска сервера бот продолжает с того же места."""
 import base64, hashlib, hmac, json, os, signal, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -215,8 +215,8 @@ class Bybit:
 
 # ---------- настройки стратегии ----------
 USE = Decimal("0.90")          # доля депозита в работе…
-POS = Decimal("300")            # позиция по одной монете (стоимость вместе с плечом) не больше 300 USDT
-MAX_SLOTS = 50                 # монет одновременно, насколько хватает 90% депозита
+POS = Decimal("50")            # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
+MAX_SLOTS = 10                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
 LEVELS = 4                     # Sell-лимиток в сетке
 FIRST = Decimal("0.0005")      # первая Sell: на 0.05% выше цены
@@ -804,7 +804,7 @@ ul{list-style:none;padding:0;text-align:left}li{padding:8px 0;border-bottom:1px 
 </style></head><body><main>
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
-<p class="mut">До 50 монет по 300 USDT · шорт-сітка з якорем (при пампі позиція закривається) · <b>можна втратити гроші</b></p>
+<p class="mut">До 10 монет по 50 USDT · шорт-сітка з якорем (при пампі позиція закривається) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><p class="err" id="err" role="alert"></p>
 <div class="mut" id="lim"></div><ul id="pos"></ul><ul id="log"></ul></main><script>
 const $=i=>document.getElementById(i);let S=null;
