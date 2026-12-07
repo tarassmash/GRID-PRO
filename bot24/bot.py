@@ -1003,6 +1003,23 @@ class ShortBot:
             self.test.update(running=True, error="", progress="починаю")
         threading.Thread(target=self.run_test, daemon=True).start()
 
+    def hours_report(self):
+        """Один раз: у які години BTC частіше падає (в журнал Railway). На торгівлю не впливає."""
+        path = os.path.join(DATA_DIR, "btc_hours.json")
+        if os.path.exists(path):
+            return
+        try:
+            r = backtest.btc_hours(self.pub)
+            print(f"btc години: свічок {r['hours']}, усього падінь {r['all']['down']}%, середня зміна {r['all']['avg']}%", flush=True)
+            for h in r["by"]:
+                print(f"btc година {h['hour']:02d}: " + " | ".join(
+                    f"{k} n={h[k]['n']} down={h[k]['down']} avg={h[k]['avg']}" for k in ("year", "last90", "older", "newer")), flush=True)
+            os.makedirs(DATA_DIR, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(r, f)
+        except Exception as e:
+            print("btc години не вдалося:", e, flush=True)
+
     def run_test(self):
         params = {"pos": float(POS), "levels": LEVELS, "first": float(FIRST), "step": float(GRID),
                   "follow": float(FOLLOW), "idle": IDLE_SEC, "cooldown": COOLDOWN, "slots": MAX_SLOTS,
@@ -1233,6 +1250,8 @@ def main():
         threading.Thread(target=BOT.run, daemon=True).start()
     if ON_SERVER and not BOT.test["result"]:               # перший раз порахувати самому
         threading.Timer(30, BOT.start_test).start()
+    if ON_SERVER:
+        threading.Timer(10, BOT.hours_report).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # ордера и тейки остаются на бирже
     print(f"шорт-бот: порт {PORT}, увімкнено: {BOT.st['enabled']}", flush=True)
     ThreadingHTTPServer(("0.0.0.0" if ON_SERVER else "127.0.0.1", PORT), Handler).serve_forever()

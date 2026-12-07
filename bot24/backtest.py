@@ -1,6 +1,7 @@
 """Перевірка на історії: прогін правил шорт-бота по хвилинних свічках для різних тейків і відстаней якоря.
 
 Тільки читає публічні ціни Bybit. Ордерів не ставить і торгівлі не зачіпає."""
+import calendar
 import time
 from array import array
 from collections import deque
@@ -205,6 +206,47 @@ def sides(data, short, long_, btc, n, tp, gap, p, marks):
             row(f"обидві сторони, по {p['slots']} місць (удвічі більше грошей)", sell, buy),
             row("за біткоїном: росте 2 години — лонги, інакше шорти",
                 one(short, 1, allow=bytearray(1 - x for x in up)), one(long_, -1, allow=up))]
+
+
+def madrid_offset(sec):
+    """Секунди від UTC для Мадрида: літній час від останньої неділі березня до останньої неділі жовтня, 01:00 UTC."""
+    year = time.gmtime(sec).tm_year
+
+    def last_sunday(month):
+        end = calendar.timegm((year, month, 31, 1, 0, 0))
+        return end - (time.gmtime(end).tm_wday + 1) % 7 * 86400
+
+    return 7200 if last_sunday(3) <= sec < last_sunday(10) else 3600
+
+
+def btc_hours(pub, days=365, now=None):
+    """Годинні свічки BTC: по кожній годині доби (Мадрид) частка падінь і середня зміна. Лише читає ціни."""
+    end = (int(now or time.time()) // 3600) * 3600          # тільки закриті години
+    start, last, rows = end - days * 86400, end * 1000 - 1, {}
+    while last > start * 1000:
+        got = pub._req("GET", "/v5/market/kline", {"category": "linear", "symbol": "BTCUSDT", "interval": "60",
+                                                   "limit": 1000, "end": last}).get("list", [])
+        if not got or int(got[-1][0]) > last:
+            break
+        for r in got:
+            sec = int(r[0]) // 1000
+            if start <= sec < end and float(r[1]) > 0:
+                rows[sec] = (float(r[4]) / float(r[1]) - 1) * 100
+        last = int(got[-1][0]) - 1
+
+    def stat(values):
+        n = len(values)
+        return {"n": n, "down": round(100 * sum(v < 0 for v in values) / n, 1) if n else 0,
+                "avg": round(sum(values) / n, 4) if n else 0}
+
+    by = [[] for _ in range(24)]
+    for sec, change in sorted(rows.items()):
+        by[(sec + madrid_offset(sec)) % 86400 // 3600].append((sec, change))
+    mid, recent = start + (end - start) // 2, end - 90 * 86400
+    return {"hours": len(rows), "all": stat(list(rows.values())),
+            "by": [{"hour": h, "year": stat([c for _, c in v]), "last90": stat([c for s, c in v if s >= recent]),
+                    "older": stat([c for s, c in v if s < mid]), "newer": stat([c for s, c in v if s >= mid])}
+                   for h, v in enumerate(by)]}
 
 
 def run(pub, symbols, p, progress=lambda text: None, now=None):
