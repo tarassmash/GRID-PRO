@@ -276,9 +276,10 @@ WHY = (
     ("СТОП", "Ви натиснули СТОП: бот знімає свої ордери і закриває свої позиції по ринку, збиток чи прибуток фіксується."),
     ("Sell-сітка", "Поставлено 4 лімітні продажі трохи вище ціни. Поки ціна до них не дійшла, позиції немає. Вище стоїть якір (buy stop) на випадок пампу."),
     ("тейк", "Частина лімітних продажів виконалась: відкрито шорт. Тейк — лімітна покупка нижче середньої ціни, вона фіксує прибуток. Якір захищає, якщо ціна піде вгору."),
-    ("закриваю замок", "Ціна виросла до якоря: купився лонг такого ж розміру. Бот закриває обидві сторони по ринку, збиток фіксується (це як стоп-лос)."),
-    ("замок закрито", "Місце і гроші звільнені. Цю монету бот годину не бере, щоб не шортити той самий памп."),
-    ("вже вище якоря", "Ціна проскочила рівень якоря раніше, ніж його вдалося поставити, тому шорт одразу закрито."),
+    ("лонг тягну", "Ціна виросла до якоря: купився лонг. Шорт закрито зі збитком, а лонг іде за пампом із трейлінг-стопом 1%. Прибуток на лонгу буде, лише якщо ціна піде ще вище."),
+    ("шорт після пампу", "Місце і гроші звільнені. Цю монету бот годину не бере."),
+    ("лонг на пампі закрито", "Трейлінг-стоп спрацював після відкату від максимуму (біржа виконує його ринковим ордером). Підсумок — у записі «результат угоди»."),
+    ("вже вище якоря", "Ціна проскочила рівень якоря раніше, ніж його вдалося поставити, тому лонг куплено одразу."),
     ("якір ближче", "Біржа показує ліквідацію шорта нижче за звичайний рівень якоря, тому якір присунуто, щоб він спрацював раніше."),
     ("результат угоди", "Фактичний результат за даними Bybit, з урахуванням комісій."),
     ("позиція закрита", "Позиції на біржі більше немає: спрацював тейк, ліквідація або її закрили вручну. Точний результат — у записі «результат угоди» та на вкладці «Угоди»."),
@@ -286,8 +287,7 @@ WHY = (
     ("переставляю сітку", "Ціна пішла вниз від сітки на 0,6% і більше: продажі стоять надто далеко, їх буде поставлено ближче."),
     ("не вистачає депозиту", "Маржа всіх монет не може перевищити 90% рахунку, і на кожну потрібен запас під якір."),
     ("сітку не виставлено", "Біржа відхилила ордер або монета не підходить за мінімальним лотом. Її пропущено на 15 хвилин."),
-    ("лонг", "Залишився тільки лонг від якоря: на нього ставиться трейлінг-стоп, щоб не залишати без захисту."),
-    ("пробійна", "Закрилася позиція, відкрита старим тригером пробою."),
+    ("трейлінг", "На лонг поставлено трейлінг-стоп: він піднімається за ціною і закриває лонг, коли вона відкотиться від максимуму."),
     ("новий день", "О 00:00 UTC бот запам'ятовує баланс: від нього рахується денний ліміт −25%."),
 )
 
@@ -614,7 +614,7 @@ class ShortBot:
             lines = [f"Продано {short['size']} в середньому по {short['avgPrice']}" + (f", зараз ціна {mark}" if mark else ""),
                      f"Тейк (прибуток): {take or 'ставиться'}"]
             if anchor and mark and float(mark) > 0:
-                lines.append(f"Якір (вихід у мінус): {anchor}, це на {(float(anchor) / float(mark) - 1) * 100:+.2f}% від ціни")
+                lines.append(f"Якір (при пампі): {anchor}, це на {(float(anchor) / float(mark) - 1) * 100:+.2f}% від ціни")
             lines.append("Ще чекають продажі: " + waiting if waiting else "Усі продажі сітки виконані або зняті")
         else:
             left = max(0, int((IDLE_SEC - (time.time() - slot.get("t", 0))) // 60))
@@ -644,24 +644,22 @@ class ShortBot:
             if not short:
                 return
             anchors = []
-        if (short and long_) or (slot.get("lock") and (short or long_)):    # замок: закрыть обе стороны, освободить место
+        if long_:                                    # якорь сработал: шорт закрыть, лонг тянуть трейлингом за пампом
             self.cancel(sym, mine)
-            if not slot.get("lock"):
-                slot.update(had=True, lock=True)
-                self.save()
-            pnl = sum(float(p.get("unrealisedPnl") or 0) for p in (short, long_) if p)
             if short:
+                if not slot.get("lock"):
+                    slot.update(had=True, lock=True)
+                    self.save()
                 self.order("c", sym, "Buy", short["size"], SHORT, reduce_only=True)
-            if long_:
-                self.order("c", sym, "Sell", long_["size"], LONG, reduce_only=True)
-            return self.say(f"🔒 {sym}: памп, закриваю замок по ринку, результат {pnl:+.2f} USDT")
-        if long_:                                    # шорта нет, остался один якорный лонг — не бросаем без стопа
-            self.cancel(sym, mine)
+                self.say(f"🚀 {sym}: памп, шорт {short['size']} закрито ({float(short.get('unrealisedPnl') or 0):+.2f} USDT), лонг тягну")
             self.trail(sym, long_)
             with self.lock:
-                self.st["trig"][sym] = {"had": True, "t": time.time()}
+                self.st["trig"][sym] = {"had": True, "t": time.time(), "set": time.time(),
+                                        "since": slot.get("born") or slot.get("t", 0)}
                 self.forget("slots", sym)
             return
+        if short and slot.get("lock"):               # лонг уже вышел, а шорт ещё не закрылся — повторить
+            return self.order("c", sym, "Buy", short["size"], SHORT, reduce_only=True)
         if short:
             if not slot.get("had"):
                 slot["had"] = True
@@ -684,10 +682,8 @@ class ShortBot:
                 self.cancel(sym, anchors)
                 if self.api.price(sym) >= level:        # цена уже выше якоря — запираем сразу
                     self.cancel(sym, sells + takes)
-                    slot.update(lock=True)
-                    self.save()
-                    self.order("c", sym, "Buy", size, SHORT, reduce_only=True)
-                    return self.say(f"{sym}: ціна вже вище якоря, шорт {size} закрито по ринку")
+                    self.order("a", sym, "Buy", size, LONG)     # на следующей проверке: шорт закрыть, лонг тянуть
+                    return self.say(f"{sym}: ціна вже вище якоря, купую лонг {size} по ринку")
                 self.anchor(sym, whole, level)
                 if level < Decimal(slot["anchor"]):
                     self.say(f"{sym}: якір ближче, {level}: перед ліквідацією шорта ({liq})")
@@ -698,7 +694,7 @@ class ShortBot:
             self.order("t", sym, "Buy", size, SHORT, target, reduce_only=True, tif="GTC")
             return self.say(f"{sym}: шорт {size}, тейк {target}, якір {level}")
         if slot.get("lock"):                        # эту монету час не берём, чтобы не шортить тот же памп
-            return self.drop(sym, "замок закрито, місце вільне", cool=LOCK_COOL)
+            return self.drop(sym, "шорт після пампу закрито, місце вільне", cool=LOCK_COOL)
         if slot.get("had"):
             return self.drop(sym, "позиція закрита (тейк, ліквідація або вручну)", cool=0)
         if sum((worth(o) for o in sells), Decimal(0)) > POS * Decimal("1.02"):
@@ -719,10 +715,10 @@ class ShortBot:
         used = sum((Decimal(x["margin"]) for x in self.st["slots"].values()), Decimal(0))
         now, placed = time.time(), 0
         short_of_money = 0
-        if len(self.st["slots"]) >= MAX_SLOTS:
+        if len(self.st["slots"]) + len(self.st["trig"]) >= MAX_SLOTS:
             self.note = f"Усі {MAX_SLOTS} місць зайняті, нові монети не беру."
         for sym in self.candidates():
-            if len(self.st["slots"]) >= MAX_SLOTS or placed >= PER_STEP or not self.st["enabled"]:
+            if len(self.st["slots"]) + len(self.st["trig"]) >= MAX_SLOTS or placed >= PER_STEP or not self.st["enabled"]:
                 return
             if sym in self.st["slots"] or sym in self.st["trig"] or sym in positions or sym in orders \
                     or self.st["cool"].get(sym, 0) > now:
@@ -748,7 +744,7 @@ class ShortBot:
                 if sym not in self.st["slots"]:
                     continue
             used, available, placed = used + margin, available - margin, placed + 1
-        if not short_of_money and len(self.st["slots"]) < MAX_SLOTS:
+        if not short_of_money and len(self.st["slots"]) + len(self.st["trig"]) < MAX_SLOTS:
             self.note = "Вільні місця є, але зараз немає більше монет, що підходять (ліквідні, без пампу, не на паузі)."
 
     # ---------- триггеры пробоя убраны: остаются только якоря над шорт-сетками ----------
@@ -760,13 +756,16 @@ class ShortBot:
             long_ = positions.get(sym, {}).get(LONG)
             try:
                 if long_:
-                    if not t.get("had") or Decimal(long_.get("trailingStop") or "0") == 0:
+                    if (not t.get("had") or Decimal(long_.get("trailingStop") or "0") == 0) \
+                            and time.time() - t.get("set", 0) > 10:
                         t["had"] = True
                         self.save()
                         self.trail(sym, long_)
                 elif t.get("had"):
-                    self.forget("trig", sym, 3600)
-                    self.say(f"{sym}: пробійна позиція закрита")
+                    self.forget("trig", sym, LOCK_COOL)
+                    self.say(f"{sym}: лонг на пампі закрито (трейлінг або вручну)")
+                    if t.get("since"):
+                        self.report(sym, t["since"])
                 elif not armed:
                     self.forget("trig", sym)
                 elif cancelled < 2 * TRIG_BATCH:           # забудем на следующей проверке, если не успел сработать
@@ -895,8 +894,15 @@ class ShortBot:
         for sym, t in self.st["trig"].items():
             p = positions.get(sym, {}).get(LONG)
             if p:
-                rows.append({"symbol": sym, "text": "пробій, лонг " + p["size"], "pnl": float(p.get("unrealisedPnl") or 0)})
+                rows.append({"symbol": sym, "text": "памп, лонг " + p["size"], "pnl": float(p.get("unrealisedPnl") or 0)})
         now = [self.describe(sym, slot, orders.get(sym, []), positions.get(sym, {})) for sym, slot in self.st["slots"].items()]
+        for sym in self.st["trig"]:
+            p = positions.get(sym, {}).get(LONG)
+            if p:
+                mark, dist = p.get("markPrice"), p.get("trailingStop")
+                now.append({"symbol": sym, "title": "лонг на пампі, тягнеться трейлінгом", "pnl": float(p.get("unrealisedPnl") or 0),
+                            "lines": [f"Куплено {p['size']} по {p['avgPrice']}" + (f", зараз ціна {mark}" if mark else ""),
+                                      f"Трейлінг-стоп: вихід, коли ціна відкотиться від максимуму на {dist or '1%'}"]})
         self.view = {"equity": float(equity), "positions": rows, "now": now,
                      "available": float(available), "checked": int(time.time()),
                      "armed": sum(1 for t in self.st["trig"].values() if not t.get("had"))}
@@ -952,12 +958,12 @@ nav button.sel{background:#232b38;color:#fff}
 </style></head><body><main>
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
-<p class="mut">До 10 монет по 50 USDT · шорт-сітка з якорем (при пампі позиція закривається) · <b>можна втратити гроші</b></p>
+<p class="mut">До 10 монет по 50 USDT · шорт-сітка з якорем (при пампі лонг із трейлінгом) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
 <details><summary>Як працює бот</summary>
 <p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі трохи вище ціни (разом до 50 USDT на монету, максимальне плече).</p>
 <p>2. Коли продажі виконуються, відкривається шорт. Тейк на 0,4% нижче середньої ціни фіксує прибуток.</p>
-<p>3. На 2% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, бот закриває позицію зі збитком і бере іншу монету.</p>
+<p>3. На 2% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг, шорт закривається зі збитком, а лонг іде за пампом із трейлінг-стопом 1%.</p>
 <p>4. Якщо рахунок за добу впав на 25%, знімається і закривається все на рахунку, бот вимикається.</p>
 </details>
 <nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-hist">Угоди 24 год</button></nav>
