@@ -959,8 +959,9 @@ main{max-width:640px;margin:0 auto;padding:20px 14px;text-align:center}
 .plus{color:#4cc38a}.minus{color:#ff7b86}
 nav{display:flex;gap:6px;margin:16px 0 8px}nav button{flex:1;padding:11px 4px;border:1px solid #2c3340;border-radius:10px;background:none;color:#aab1bd;font-size:15px;cursor:pointer}
 nav button.sel{background:#232b38;color:#fff}
-.card{text-align:left;border:1px solid #232833;border-radius:12px;padding:10px 12px;margin:8px 0;font-size:13px;overflow-wrap:anywhere}
-.head{display:flex;justify-content:space-between;gap:8px;font-size:15px}
+.card{text-align:left;border:1px solid #232833;border-radius:12px;padding:10px 12px;margin:8px 0;font-size:13px;overflow-wrap:break-word}
+.head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;font-size:15px}
+.head b{min-width:0}.head span{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
 .why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
