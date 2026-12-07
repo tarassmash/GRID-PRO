@@ -1020,6 +1020,10 @@ class ShortBot:
                 print(f"фільтр {result['long_days']}д: {f['name']}: разом {f['total']:+.2f}, по тижнях "
                       + " / ".join(f"{x:+.2f}" for x in f["weeks"])
                       + f", тейків {f['takes']}, замків {f['locks']}, годин на добу {f['hours']}", flush=True)
+            for f in result["sides"]:
+                print(f"сторони {result['long_days']}д: {f['name']}: разом {f['total']:+.2f}, по тижнях "
+                      + " / ".join(f"{x:+.2f}" for x in f["weeks"])
+                      + f", тейків {f['takes']}, замків {f['locks']}", flush=True)
             self.test.update(result=result)
             os.makedirs(DATA_DIR, exist_ok=True)
             with open(TEST_PATH, "w", encoding="utf-8") as f:
@@ -1115,6 +1119,10 @@ function showTest(p,j){p.textContent="";const go=el("button",j.running?"Раху
  if(R.filters&&R.filters.length){p.append(el("h3","Коли не торгувати: "+R.long_days+" день, ваші налаштування"));
   for(const f of R.filters)p.append(card(f.name,sign(f.total),tone(f.total),["по тижнях: "+f.weeks.map(x=>sign(x,0)).join(" / "),
    "тейків: "+f.takes+", замків: "+f.locks+", торгує ~"+f.hours+" год на добу"]))}
+ if(R.sides&&R.sides.length){p.append(el("h3","Шорт, лонг чи обидві сторони: "+R.long_days+" день"));
+  for(const f of R.sides)p.append(card(f.name,sign(f.total),tone(f.total),["по тижнях: "+f.weeks.map(x=>sign(x,0)).join(" / "),
+   "тейків: "+f.takes+", замків: "+f.locks]));
+  p.append(el("p","Тільки перевірка: сам бот торгує лише шорт.","mut"))}
  p.append(el("h3","Підсумок за "+R.days+" днів, USDT"));
  const tb=el("table"),head=el("tr");head.append(el("th","якір\\\\тейк"));for(const tp of R.takes)head.append(el("th",pct(tp)));tb.append(head);
  for(const gap of R.gaps){const tr=el("tr");tr.append(el("th",pct(gap)));
