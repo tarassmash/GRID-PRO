@@ -225,8 +225,8 @@ PER_STEP = 4                   # новых сеток за одну прове�
 LEVELS = 4                     # Sell-лимиток в сетке
 FIRST = Decimal("0.0005")      # первая Sell: на 0.05% выше цены
 STEP = Decimal("0.003")        # шаг между Sell: 0.3%; якорь (buy stop) — ещё на шаг выше верхней Sell
-ANCHOR = Decimal("0.05")       # якорь (buy stop) на 5% выше верхнего Sell — только настоящий памп
-TP = Decimal("0.008")          # тейк всего шорта: 0.8% ниже средней
+ANCHOR = Decimal("0.03")       # якорь (buy stop) на 3% выше верхнего Sell
+TP = Decimal("0.015")          # тейк всего шорта: 1.5% ниже средней
 FOLLOW = Decimal("0.006")      # цена ушла вниз от нижней Sell, а позиции нет — переставить сетку
 IDLE_SEC = 15 * 60
 COOLDOWN = 15 * 60
@@ -333,7 +333,7 @@ class ShortBot:
             with open(TEST_PATH, encoding="utf-8") as f:
                 saved = json.load(f)
             if saved.get("v") == backtest.VERSION:
-                self.test["result"] = saved
+                self.test["result"] = dict(saved, now={"tp": float(TP), "gap": float(ANCHOR)})
         except (OSError, ValueError):
             pass
         self.budget = Decimal(0)
@@ -654,7 +654,10 @@ class ShortBot:
         takes = [o for o in mine if kind(o) == "ss1t"]
         anchors = [o for o in mine if kind(o) == "ss1a"]
         short, long_ = pos.get(SHORT), pos.get(LONG)
-        if not long_ and slot.get("anchor") and slot.get("gap") != str(ANCHOR):     # стоящий якорь отодвинуть
+        # настройку якоря поменяли: сетки без позиции переставить; у открытого шорта якорь только отодвигаем —
+        # придвинутый мог бы сразу запереть его в замок
+        if not long_ and slot.get("anchor") and slot.get("gap") != str(ANCHOR) \
+                and (not short or ANCHOR > Decimal(slot.get("gap") or STEP)):
             old = Decimal(slot["anchor"]) / (1 + Decimal(slot.get("gap") or STEP))
             self.cancel(sym, anchors if short else sells + anchors)    # без позиции сетка встанет заново целиком
             slot.update(anchor=str(q(old * (1 + ANCHOR), self.tick_of(sym), up=True)), gap=str(ANCHOR))
@@ -1019,8 +1022,8 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
 <details><summary>Як працює бот</summary>
 <p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі трохи вище ціни (разом до 50 USDT на монету, максимальне плече).</p>
-<p>2. Коли продажі виконуються, відкривається шорт. Тейк на 0,8% нижче середньої ціни фіксує прибуток.</p>
-<p>3. На 5% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну; замки стоять окремо і не займають 10 робочих місць, але гроші в них зайняті.</p>
+<p>2. Коли продажі виконуються, відкривається шорт. Тейк на 1,5% нижче середньої ціни фіксує прибуток.</p>
+<p>3. На 3% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну; замки стоять окремо і не займають 10 робочих місць, але гроші в них зайняті.</p>
 <p>4. Якщо рахунок за добу впав на 25%, знімається і закривається все на рахунку, бот вимикається.</p>
 </details>
 <nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-hist">Угоди 24 год</button><button id="t-test">Перевірка</button></nav>
