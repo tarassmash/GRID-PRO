@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Бот Bybit с одной кнопкой: шорт-сетки с якорем (buy stop = замок), 24/7.
 
-До 50 монет, позиция по каждой не больше 50 USDT. Все ордера лежат на бирже (префикс orderLinkId "ss1"), список своих монет — в
+До 50 монет, позиция по каждой не больше 300 USDT. Все ордера лежат на бирже (префикс orderLinkId "ss1"), список своих монет — в
 /data/short_state.json, поэтому после перезапуска сервера бот продолжает с того же места."""
 import base64, hashlib, hmac, json, os, signal, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -215,7 +215,7 @@ class Bybit:
 
 # ---------- настройки стратегии ----------
 USE = Decimal("0.90")          # доля депозита в работе…
-POS = Decimal("50")            # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
+POS = Decimal("300")            # позиция по одной монете (стоимость вместе с плечом) не больше 300 USDT
 MAX_SLOTS = 50                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
 LEVELS = 4                     # Sell-лимиток в сетке
@@ -256,6 +256,11 @@ def load_state():
     return st
 
 
+def need_margin(lev):
+    """Маржа на монету: Sell-сетка и такой же якорь."""
+    return q(2 * POS * (1 / lev + Decimal("0.0012")), Decimal("0.01"), up=True)
+
+
 def worth(o):
     """Стоимость неисполненной части лимитки, USDT."""
     return Decimal(o.get("leavesQty") or o["qty"]) * Decimal(o["price"])
@@ -268,6 +273,7 @@ class ShortBot:
         self.st = load_state()
         self.log, self.view, self.error = [], {"equity": None, "positions": [], "armed": 0}, ""
         self.wake = threading.Event()
+        self.budget = Decimal(0)
         self._inst, self._inst_t, self._scan, self._scan_t, self._top, self._top_t = {}, 0, [], 0, [], 0
 
     def say(self, text):
@@ -469,6 +475,11 @@ class ShortBot:
         if not plan:
             raise BybitError("лот менше мінімуму біржі")
         lev, rows = plan
+        margin = need_margin(lev)
+        used = sum((Decimal(x["margin"]) for s_, x in self.st["slots"].items() if s_ != sym), Decimal(0))
+        if used + margin > self.budget:         # без запаса маржи якорю нечем будет купить
+            raise BybitError("не вистачає депозиту на сітку з якорем")
+        slot["margin"] = str(margin)
         self.hedge(sym, lev)
         top = q(rows[-1][0] * (1 + ANCHOR), self.tick_of(sym), up=True)
         self.anchor(sym, sum(qty for _, qty in rows), top)       # якорь раньше сетки: без защиты не продаём
@@ -585,7 +596,7 @@ class ShortBot:
                 continue                    # занято нами, другим ботом или вручную
             try:
                 lev = Decimal(self.instruments()[sym]["leverageFilter"]["maxLeverage"])
-                margin = q(2 * POS * (1 / lev + Decimal("0.0012")), Decimal("0.01"), up=True)   # сетка + якорь
+                margin = need_margin(lev)
                 if used + margin > budget or margin > available * Decimal("0.98") or not self.plan(sym):
                     continue
                 with self.lock:             # сначала запоминаем монету, потом ставим ордера
@@ -718,7 +729,7 @@ class ShortBot:
             self.st["start_equity"] = str(equity)
             self.save()
         if self.st["enabled"]:
-            budget = equity * USE
+            budget = self.budget = equity * USE
             for sym, slot in list(self.st["slots"].items()):
                 try:
                     self.manage(sym, slot, orders.get(sym, []), positions.get(sym, {}))
@@ -790,7 +801,7 @@ ul{list-style:none;padding:0;text-align:left}li{padding:8px 0;border-bottom:1px 
 </style></head><body><main>
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
-<p class="mut">До 50 монет по 50 USDT · шорт-сітка з якорем (замок при пампі) · <b>можна втратити гроші</b></p>
+<p class="mut">До 50 монет по 300 USDT · шорт-сітка з якорем (замок при пампі) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><p class="err" id="err" role="alert"></p>
 <div class="mut" id="lim"></div><ul id="pos"></ul><ul id="log"></ul></main><script>
 const $=i=>document.getElementById(i);let S=null;
