@@ -226,6 +226,7 @@ TP = Decimal("0.004")          # тейк всего шорта: 0.4% ниже �
 FOLLOW = Decimal("0.006")      # цена ушла вниз от нижней Sell, а позиции нет — переставить сетку
 IDLE_SEC = 15 * 60
 COOLDOWN = 15 * 60
+LOCK_COOL = 3600               # пауза на монету после закрытого замка
 TRIG_TRAIL = Decimal("0.01")   # трейлинг 1% для лонга, оставшегося без шорта
 TRIG_BATCH = 12                # сколько монет обрабатывать за одну проверку, чтобы не задерживать якоря и тейки
 MIN_TURNOVER = 3e6             # оборот за сутки, USDT
@@ -517,19 +518,17 @@ class ShortBot:
             if not short:
                 return
             anchors = []
-        if short and long_:                          # замок: тейк снят, убыток дальше не растёт
-            self.cancel(sym, sells + takes)
-            need = Decimal(short["size"]) - Decimal(long_["size"])
-            if need > 0 and not anchors:
-                self.order("a", sym, "Buy", need, LONG)
-            elif need < 0:                           # якорь купил больше, чем успело продаться — лишний лонг убрать
-                self.order("c", sym, "Sell", -need, LONG, reduce_only=True)
-                self.say(f"{sym}: зайвий лонг {-need} закрито, замок вирівняно")
+        if (short and long_) or (slot.get("lock") and (short or long_)):    # замок: закрыть обе стороны, освободить место
+            self.cancel(sym, mine)
             if not slot.get("lock"):
                 slot.update(had=True, lock=True)
                 self.save()
-                self.say(f"🔒 {sym}: памп — якір спрацював, шорт {short['size']} і лонг {long_['size']} у замку")
-            return
+            pnl = sum(float(p.get("unrealisedPnl") or 0) for p in (short, long_) if p)
+            if short:
+                self.order("c", sym, "Buy", short["size"], SHORT, reduce_only=True)
+            if long_:
+                self.order("c", sym, "Sell", long_["size"], LONG, reduce_only=True)
+            return self.say(f"🔒 {sym}: памп, закриваю замок по ринку, результат {pnl:+.2f} USDT")
         if long_:                                    # шорта нет, остался один якорный лонг — не бросаем без стопа
             self.cancel(sym, mine)
             self.trail(sym, long_)
@@ -558,9 +557,11 @@ class ShortBot:
                     or abs(Decimal(anchors[0]["triggerPrice"]) / level - 1) > Decimal("0.001"):
                 self.cancel(sym, anchors)
                 if self.api.price(sym) >= level:        # цена уже выше якоря — запираем сразу
-                    self.cancel(sym, sells)
-                    self.order("a", sym, "Buy", size, LONG)
-                    return
+                    self.cancel(sym, sells + takes)
+                    slot.update(lock=True)
+                    self.save()
+                    self.order("c", sym, "Buy", size, SHORT, reduce_only=True)
+                    return self.say(f"{sym}: ціна вже вище якоря, шорт {size} закрито по ринку")
                 self.anchor(sym, whole, level)
                 if level < Decimal(slot["anchor"]):
                     self.say(f"{sym}: якір ближче, {level}: перед ліквідацією шорта ({liq})")
@@ -570,6 +571,8 @@ class ShortBot:
             self.cancel(sym, takes)
             self.order("t", sym, "Buy", size, SHORT, target, reduce_only=True, tif="GTC")
             return self.say(f"{sym}: шорт {size}, тейк {target}, якір {level}")
+        if slot.get("lock"):                        # эту монету час не берём, чтобы не шортить тот же памп
+            return self.drop(sym, "замок закрито, місце вільне", cool=LOCK_COOL)
         if slot.get("had"):
             return self.drop(sym, "позиція закрита (тейк, ліквідація або вручну)", cool=0)
         if sum((worth(o) for o in sells), Decimal(0)) > POS * Decimal("1.02"):
@@ -801,7 +804,7 @@ ul{list-style:none;padding:0;text-align:left}li{padding:8px 0;border-bottom:1px 
 </style></head><body><main>
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
-<p class="mut">До 50 монет по 300 USDT · шорт-сітка з якорем (замок при пампі) · <b>можна втратити гроші</b></p>
+<p class="mut">До 50 монет по 300 USDT · шорт-сітка з якорем (при пампі позиція закривається) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><p class="err" id="err" role="alert"></p>
 <div class="mut" id="lim"></div><ul id="pos"></ul><ul id="log"></ul></main><script>
 const $=i=>document.getElementById(i);let S=null;
