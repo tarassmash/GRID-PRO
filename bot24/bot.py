@@ -268,15 +268,15 @@ LOG_KEEP = 1500
 # пояснение к записи журнала: первое совпавшее начало фразы
 WHY = (
     ("помилка", "Запит до Bybit або сам бот дав помилку. Бот не зупиняється і повторить спробу за кілька секунд."),
-    ("ДЕННИЙ ЛІМІТ", "Рахунок за добу (від 00:00 UTC) впав на 25%. Бот знімає ВСІ заявки і закриває ВСІ позиції на рахунку, включно з ручними та іншими ботами, і вимикається."),
+    ("ДЕННИЙ ЛІМІТ", "Рахунок за добу (від 00:00 UTC) впав на 25%. Бот знімає заявки і закриває позиції на всьому рахунку, включно з ручними та іншими ботами, і вимикається. Замки та заявки на їхніх монетах не чіпає."),
     ("денний ліміт скинуто", "Ви натиснули кнопку скидання. Нові −25% рахуються від поточного балансу, тобто за добу можна втратити ще."),
     ("позицію", "Спрацював денний ліміт: позиція закривається ринковим ордером за поточною ціною."),
     ("знімаю заявок", "Денний ліміт: знімаються всі заявки на монеті. Мітка показує, хто їх ставив (ss1 — цей бот)."),
     ("запущено", "Бот увімкнено: він вибирає рухливі монети без пампу і ставить на них Sell-сітки."),
-    ("СТОП", "Ви натиснули СТОП: бот знімає свої ордери і закриває свої позиції по ринку, збиток чи прибуток фіксується."),
+    ("СТОП", "Ви натиснули СТОП: бот знімає свої ордери і закриває свої позиції по ринку, збиток чи прибуток фіксується. Замки залишаються відкритими."),
     ("Sell-сітка", "Поставлено 4 лімітні продажі трохи вище ціни. Поки ціна до них не дійшла, позиції немає. Вище стоїть якір (buy stop) на випадок пампу."),
     ("тейк", "Частина лімітних продажів виконалась: відкрито шорт. Тейк — лімітна покупка нижче середньої ціни, вона фіксує прибуток. Якір захищає, якщо ціна піде вгору."),
-    ("якір спрацював: замок", "Ціна виросла до якоря: відкрито лонг такого ж розміру, як шорт. Мінус тепер не росте і не зменшується. Бот замок не закриває: виходьте з нього лімітками на Bybit. Кнопка СТОП і денний ліміт закривають і замки."),
+    ("якір спрацював: замок", "Ціна виросла до якоря: відкрито лонг такого ж розміру, як шорт. Мінус тепер не росте і не зменшується. Бот замок не закриває: виходьте з нього лімітками на Bybit. Ні СТОП, ні денний ліміт замки не закривають."),
     ("замок закрито", "Обох сторін замка на біржі більше немає, місце звільнено."),
     ("лонг на пампі закрито", "Трейлінг-стоп спрацював після відкату від максимуму. Підсумок — у записі «результат угоди»."),
     ("вже вище якоря", "Ціна проскочила рівень якоря раніше, ніж його вдалося поставити, тому лонг куплено одразу."),
@@ -368,7 +368,7 @@ class ShortBot:
             if on:
                 self.st["start_equity"], self.st["cool"] = None, {}
             self.save()
-        self.say("▶ запущено" if on else "■ СТОП: знімаю ордери і тригери, закриваю свої позиції по ринку")
+        self.say("▶ запущено" if on else "■ СТОП: знімаю ордери, закриваю свої позиції по ринку, замки залишаю")
         self.wake.set()
 
     def reset_limit(self):
@@ -609,7 +609,7 @@ class ShortBot:
             title = "замок, бот не чіпає"
             lines = [f"{name}: {p['size']} по {p['avgPrice']}, зараз {float(p.get('unrealisedPnl') or 0):+.2f} USDT"
                      for name, p in (("Шорт", short), ("Лонг", long_)) if p]
-            lines.append("Вихід тільки вручну (або «СТОП»)." if short and long_ else
+            lines.append("Вихід тільки вручну: бот, СТОП і денний ліміт його не закривають." if short and long_ else
                          "Увага: залишилась одна сторона без захисту, бот її не чіпає.")
         elif short:
             mark = short.get("markPrice")
@@ -783,9 +783,25 @@ class ShortBot:
                 self.say(f"{sym}: {e}")
 
     # ---------- остановка ----------
+    def locks(self, positions):
+        """Замки не закрывает никто из бота: монеты с обеими сторонами и те, что уже были замком и ещё не пусты."""
+        keep = {sym for sym, pos in positions.items() if LONG in pos and SHORT in pos}
+        keep |= {sym for sym, slot in self.st["slots"].items() if slot.get("lock") and positions.get(sym)}
+        new = [sym for sym in keep if sym in self.st["slots"] and not self.st["slots"][sym].get("lock")]
+        for sym in new:
+            self.st["slots"][sym].update(had=True, lock=True)
+            self.say(f"🔒 {sym}: замок залишаю, не чіпаю")
+        if new:
+            self.save()
+        return keep
+
     def close_all(self, orders):
-        """Кнопка СТОП: только свои монеты. Сначала снять все свои ордера и триггеры, потом закрыть позиции."""
-        books = [(book, sym) for book in ("slots", "trig") for sym in list(self.st[book])]
+        """Кнопка СТОП: только свои монеты, замки остаются. Сначала снять свои ордера и триггеры, потом закрыть позиции."""
+        for sym, slot in list(self.st["slots"].items()):
+            if slot.get("lock") and not self.positions().get(sym):
+                self.drop(sym, "замок закрито, місце вільне", cool=LOCK_COOL)
+        books = [(book, sym) for book in ("slots", "trig") for sym in list(self.st[book])
+                 if not self.st[book][sym].get("lock")]
         if not books:
             return
         failed = set()
@@ -796,7 +812,10 @@ class ShortBot:
                 failed.add(sym)
                 self.say(f"{sym}: {e}")
         positions = self.positions()
+        keep = self.locks(positions)         # якорь мог сработать, пока снимали ордера
         for book, sym in books:
+            if sym in keep:
+                continue
             pos = {i: p for i, p in positions.get(sym, {}).items() if i in (LONG, SHORT)}
             try:
                 for idx, p in pos.items():
@@ -829,16 +848,18 @@ class ShortBot:
         return False
 
     def flatten(self):
-        """Повторяется каждую проверку до конца суток: что другие боты поставят заново, тоже снимается."""
+        """Повторяется каждую проверку до конца суток: что другие боты поставят заново, тоже снимается.
+        Замки и заявки на их монетах не трогаются."""
+        keep = self.locks(self.positions())  # не узнали позиции — ничего не снимаем, повторим
+        orders = self.orders()
         failed = []
-        try:                                # кто продолжает ставить: монета и метка ордера бота
-            for sym, rows in self.orders().items():
+        for sym, rows in orders.items():     # кто продолжает ставить: монета и метка ордера бота
+            if sym not in keep:
                 tags = sorted({str(o.get("orderLinkId") or "без мітки (вручну?)")[:6] for o in rows})
                 self.say(f"{sym}: знімаю заявок {len(rows)}, мітка: {', '.join(tags)}")
-        except BybitError as e:
-            failed.append(str(e))
-        for body in ({"category": "linear", "settleCoin": "USDT"}, {"category": "linear", "settleCoin": "USDC"},
-                     {"category": "spot"}):
+        linear = [{"category": "linear", "symbol": sym} for sym in orders if sym not in keep] if keep else \
+                 [{"category": "linear", "settleCoin": "USDT"}]
+        for body in linear + [{"category": "linear", "settleCoin": "USDC"}, {"category": "spot"}]:
             try:
                 self.api._req("POST", "/v5/order/cancel-all", body, True)
             except BybitError as e:
@@ -849,8 +870,9 @@ class ShortBot:
             except BybitError as e:
                 failed.append(str(e))
                 continue
+            keep |= self.locks(self.positions()) if coin == "USDT" else set()
             for p in rows:
-                if Decimal(p.get("size") or "0") <= 0:
+                if Decimal(p.get("size") or "0") <= 0 or p["symbol"] in keep:
                     continue
                 try:
                     self.order("c", p["symbol"], "Buy" if p["side"] == "Sell" else "Sell", p["size"],
@@ -861,8 +883,9 @@ class ShortBot:
         if failed:
             raise BybitError("денний ліміт, не все знято: " + "; ".join(failed[:3]))
         with self.lock:
-            if self.st["slots"] or self.st["trig"]:
-                self.st["slots"], self.st["trig"] = {}, {}
+            left = {sym: x for sym, x in self.st["slots"].items() if x.get("lock")}
+            if left != self.st["slots"] or self.st["trig"]:
+                self.st["slots"], self.st["trig"] = left, {}
                 self.save()
 
     def step(self):
@@ -939,7 +962,7 @@ class ShortBot:
                 "locked": bool(self.st.get("locked")),
                 "limit": float(Decimal(day) * (1 - DAY_LOSS)) if day else None,
                 "enabled": self.st["enabled"],
-                "closing": not self.st["enabled"] and bool(self.st["slots"] or self.st["trig"]),
+                "closing": not self.st["enabled"] and bool(self.st["trig"] or any(not x.get("lock") for x in list(self.st["slots"].values()))),
                 "equity": eq, "result": eq - float(start) if eq is not None and start else None,
                 "positions": self.view["positions"], "armed": self.view["armed"],
                 "error": self.error,
@@ -972,7 +995,7 @@ nav button.sel{background:#232b38;color:#fff}
 <p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі трохи вище ціни (разом до 50 USDT на монету, максимальне плече).</p>
 <p>2. Коли продажі виконуються, відкривається шорт. Тейк на 0,4% нижче середньої ціни фіксує прибуток.</p>
 <p>3. На 2% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну; замок займає одне з 10 місць.</p>
-<p>4. Якщо рахунок за добу впав на 25%, знімається і закривається все на рахунку, бот вимикається.</p>
+<p>4. Якщо рахунок за добу впав на 25%, знімається і закривається все на рахунку, крім замків, бот вимикається.</p>
 </details>
 <nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-hist">Угоди 24 год</button></nav>
 <section id="p-now"></section><section id="p-log" hidden></section><section id="p-hist" hidden></section>
@@ -986,7 +1009,7 @@ function card(left,right,rcls,lines,why){const c=el("div",undefined,"card"),h=el
  for(const t of lines||[])c.append(el("div",t));if(why)c.append(el("div",why,"why"));return c}
 function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.enabled?"on":"";
  $("r").hidden=!S.locked;
- b.textContent=S.closing?"ЗАКРИВАЮ…":S.enabled?"■ СТОП і закрити все":"▶ SELL";
+ b.textContent=S.closing?"ЗАКРИВАЮ…":S.enabled?"■ СТОП (замки не чіпаю)":"▶ SELL";
  $("eq").textContent=S.equity==null?"—":S.equity.toFixed(2)+" USDT";
  $("res").textContent=[S.result==null?"":"з моменту запуску: "+sign(S.result)+" USDT",S.available==null?"":"вільно: "+S.available.toFixed(2)].filter(Boolean).join(" · ");
  $("lim").textContent=S.limit==null?"":"денний ліміт: старт доби "+S.day_start.toFixed(2)+", все зупиниться на "+S.limit.toFixed(2)+" USDT"+
