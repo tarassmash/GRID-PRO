@@ -331,7 +331,9 @@ class ShortBot:
         self.test = {"running": False, "progress": "", "error": "", "result": None}
         try:
             with open(TEST_PATH, encoding="utf-8") as f:
-                self.test["result"] = json.load(f)
+                saved = json.load(f)
+            if saved.get("v") == backtest.VERSION:
+                self.test["result"] = saved
         except (OSError, ValueError):
             pass
         self.budget = Decimal(0)
@@ -954,7 +956,7 @@ class ShortBot:
     def run_test(self):
         params = {"pos": float(POS), "levels": LEVELS, "first": float(FIRST), "step": float(STEP),
                   "follow": float(FOLLOW), "idle": IDLE_SEC, "cooldown": COOLDOWN, "slots": MAX_SLOTS,
-                  "pump_skip": PUMP_SKIP}
+                  "pump_skip": PUMP_SKIP, "lock_cool": LOCK_COOL}
         try:
             result = backtest.run(self.pub, self.top(), params, lambda text: self.test.update(progress=text))
             result["now"] = {"tp": float(TP), "gap": float(ANCHOR)}
@@ -1063,7 +1065,7 @@ function showTest(p,j){p.textContent="";const go=el("button",j.running?"Раху
  p.append(card("Як читати","","",["Жовта рамка: ваші теперішні налаштування.",
   "Підсумок = прибуток з тейків − мінус, замкнений у замках ± відкриті шорти.",
   R.coins+" монет, 10 місць по 50 USDT, комісії враховані. Пораховано "+when(R.t)+"."],
-  "Це минуле, а не обіцянка. Не враховано проковзування, фандинг і ваш ручний вихід із замків. Гроші в симуляції не обмежені: на малому депозиті замки займуть маржу, і бот перестане брати нові монети."));
+  "Це минуле, а не обіцянка. Не враховано проковзування, фандинг і ваш ручний вихід із замків: кожен замок пораховано як зафіксований мінус, а монета через годину торгується знову. Гроші в симуляції не обмежені: на малому депозиті замки займуть маржу, і бот перестане брати нові монети."));
  p.append(el("h3","Детально, від кращого"));
  for(const r of [...R.rows].sort((a,b)=>b.total-a.total))p.append(card("тейк "+pct(r.tp)+" · якір "+pct(r.gap)+(isNow(r)?" (зараз)":""),sign(r.total),tone(r.total),
   ["тейків: "+r.takes+" ("+sign(r.take_sum)+")","замків: "+r.locks+" ("+sign(-r.lock_sum)+")","відкритих шортів у кінці: "+r.open_n+" ("+sign(r.open_sum)+")",

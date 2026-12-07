@@ -12,6 +12,7 @@ TAKES = (0.004, 0.008, 0.015)
 GAPS = (0.02, 0.03, 0.05, 0.08, 0.12)         # якір вище верхнього продажу
 MAKER, TAKER = 0.0002, 0.00055                # звичайні комісії Bybit
 NAN = float("nan")
+VERSION = 2                                   # змінилась модель — старий збережений результат перерахувати
 
 
 def load(pub, sym, start, n):
@@ -79,10 +80,13 @@ class Slot:
 
 
 def simulate(data, scored, n, tp, gap, p):
-    """data: [(open, high, low, close)], scored: оцінки монет. Гроші не обмежені, замки ніхто не закриває."""
+    """data: [(open, high, low, close)], scored: оцінки монет. Гроші не обмежені.
+
+    Замок рахується як зафіксований мінус, а монета через p["lock_cool"] знову доступна — інакше за тиждень
+    замкнулись би всі монети і варіанти не було б як порівняти."""
     unit = p["pos"] / p["levels"]
-    idle, cooldown = p["idle"] // 60, p["cooldown"] // 60
-    slots, locked, cool = {}, set(), {}
+    idle, cooldown, lock_cool = p["idle"] // 60, p["cooldown"] // 60, p["lock_cool"] // 60
+    slots, cool = {}, {}
     takes = take_sum = locks = lock_sum = 0
     mid, half = n // 2, 0.0
     for t in range(30, n):
@@ -106,7 +110,7 @@ def simulate(data, scored, n, tp, gap, p):
                         value = s.size * s.anchor
                         locks += 1
                         lock_sum += value - s.cost + s.fees + value * (TAKER + 2 * MAKER)
-                        locked.add(ci)
+                        cool[ci] = t + lock_cool
                         gone = True
                 elif s.size:
                     target = s.cost / s.size * (1 - tp)
@@ -127,7 +131,7 @@ def simulate(data, scored, n, tp, gap, p):
                 slots[ci] = Slot(c[t], t, gap, p)
         if len(slots) < p["slots"]:
             free = [(sc[t], ci) for ci, sc in enumerate(scored)
-                    if sc[t] >= 0 and ci not in slots and ci not in locked and cool.get(ci, 0) <= t]
+                    if sc[t] >= 0 and ci not in slots and cool.get(ci, 0) <= t]
             free.sort(reverse=True)
             for _, ci in free[:p["slots"] - len(slots)]:
                 slots[ci] = Slot(data[ci][3][t], t, gap, p)
@@ -167,5 +171,5 @@ def run(pub, symbols, p, progress=lambda text: None):
             progress(f"прогін {len(rows) + 1} з {len(TAKES) * len(GAPS)}")
             rows.append(simulate(data, scored, n, tp, gap, p))
             time.sleep(0.05)                        # віддати час торговому потоку
-    return {"t": int(time.time()), "days": DAYS, "coins": len(data), "takes": list(TAKES), "gaps": list(GAPS),
+    return {"v": VERSION, "t": int(time.time()), "days": DAYS, "coins": len(data), "takes": list(TAKES), "gaps": list(GAPS),
             "rows": rows}
