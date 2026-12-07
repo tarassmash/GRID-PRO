@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Бот Bybit с одной кнопкой: шорт-сетки с якорем (buy stop = замок), 24/7.
 
-До 10 монет, позиция по каждой не больше 50 USDT. Все ордера лежат на бирже (префикс orderLinkId "ss1"), список своих монет — в
+До 10 монет, позиция по каждой не больше 100 USDT. Все ордера лежат на бирже (префикс orderLinkId "ss1"), список своих монет — в
 /data/short_state.json, поэтому после перезапуска сервера бот продолжает с того же места."""
 import base64, hashlib, hmac, json, os, signal, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -219,7 +219,7 @@ class Bybit:
 
 # ---------- настройки стратегии ----------
 USE = Decimal("0.90")          # доля депозита в работе…
-POS = Decimal("50")            # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
+POS = Decimal("100")           # позиция по одной монете (стоимость вместе с плечом) не больше 100 USDT
 MAX_SLOTS = 10                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
 LEVELS = 4                     # Sell-лимиток в сетке
@@ -332,7 +332,7 @@ class ShortBot:
         try:
             with open(TEST_PATH, encoding="utf-8") as f:
                 saved = json.load(f)
-            if saved.get("v") == backtest.VERSION:
+            if saved.get("v") == backtest.VERSION and saved.get("pos") == float(POS):
                 self.test["result"] = dict(saved, now={"tp": float(TP), "gap": float(ANCHOR)})
         except (OSError, ValueError):
             pass
@@ -962,7 +962,7 @@ class ShortBot:
                   "pump_skip": PUMP_SKIP, "lock_cool": LOCK_COOL}
         try:
             result = backtest.run(self.pub, self.top(), params, lambda text: self.test.update(progress=text))
-            result["now"] = {"tp": float(TP), "gap": float(ANCHOR)}
+            result.update(now={"tp": float(TP), "gap": float(ANCHOR)}, pos=float(POS))
             for r in result["rows"]:            # в журнал сервера Railway
                 print(f"перевірка {result['days']}д {result['coins']} монет: тейк {r['tp']:.1%} якір {r['gap']:.0%}: "
                       f"тейків {r['takes']} {r['take_sum']:+.2f}, замків {r['locks']} {-r['lock_sum']:+.2f}, "
@@ -1018,10 +1018,10 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 </style></head><body><main>
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
-<p class="mut">До 10 монет по 50 USDT · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
+<p class="mut">До 10 монет по 100 USDT · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
 <details><summary>Як працює бот</summary>
-<p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі трохи вище ціни (разом до 50 USDT на монету, максимальне плече).</p>
+<p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі трохи вище ціни (разом до 100 USDT на монету, максимальне плече).</p>
 <p>2. Коли продажі виконуються, відкривається шорт. Тейк на 1,5% нижче середньої ціни фіксує прибуток.</p>
 <p>3. На 3% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну; замки стоять окремо і не займають 10 робочих місць, але гроші в них зайняті.</p>
 <p>4. Якщо рахунок за добу впав на 25%, знімається і закривається все на рахунку, бот вимикається.</p>
@@ -1067,7 +1067,7 @@ function showTest(p,j){p.textContent="";const go=el("button",j.running?"Раху
  p.append(tb);
  p.append(card("Як читати","","",["Жовта рамка: ваші теперішні налаштування.",
   "Підсумок = прибуток з тейків − мінус, замкнений у замках ± відкриті шорти.",
-  R.coins+" монет, 10 місць по 50 USDT, комісії враховані. Пораховано "+when(R.t)+"."],
+  R.coins+" монет, 10 місць по "+R.pos+" USDT, комісії враховані. Пораховано "+when(R.t)+"."],
   "Це минуле, а не обіцянка. Не враховано проковзування, фандинг і ваш ручний вихід із замків: кожен замок пораховано як зафіксований мінус, а монета через годину торгується знову. Гроші в симуляції не обмежені: на малому депозиті замки займуть маржу, і бот перестане брати нові монети."));
  p.append(el("h3","Детально, від кращого"));
  for(const r of [...R.rows].sort((a,b)=>b.total-a.total))p.append(card("тейк "+pct(r.tp)+" · якір "+pct(r.gap)+(isNow(r)?" (зараз)":""),sign(r.total),tone(r.total),
