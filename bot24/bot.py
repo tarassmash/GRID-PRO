@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Бот Bybit с одной кнопкой: шорт-сетки с якорем (buy stop = замок), 24/7.
 
-До 30 монет, позиция по каждой не больше 50 USDT. Все ордера лежат на бирже (префикс orderLinkId "ss1"), список своих монет — в
+До 50 монет, позиция по каждой не больше 50 USDT. Все ордера лежат на бирже (префикс orderLinkId "ss1"), список своих монет — в
 /data/short_state.json, поэтому после перезапуска сервера бот продолжает с того же места."""
 import base64, hashlib, hmac, json, os, signal, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -216,7 +216,7 @@ class Bybit:
 # ---------- настройки стратегии ----------
 USE = Decimal("0.90")          # доля депозита в работе…
 POS = Decimal("50")            # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
-MAX_SLOTS = 30                 # монет одновременно, насколько хватает 90% депозита
+MAX_SLOTS = 50                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
 LEVELS = 4                     # Sell-лимиток в сетке
 FIRST = Decimal("0.0005")      # первая Sell: на 0.05% выше цены
@@ -440,7 +440,7 @@ class ShortBot:
             return (hi / lo - 1, sym)
 
         with ThreadPoolExecutor(max_workers=8) as ex:
-            rows = sorted((r for r in ex.map(one, self.top()[:100]) if r), reverse=True)
+            rows = sorted((r for r in ex.map(one, self.top()[:150]) if r), reverse=True)
         self._scan, self._scan_t = [s for _, s in rows], time.time()
         return self._scan
 
@@ -790,7 +790,7 @@ ul{list-style:none;padding:0;text-align:left}li{padding:8px 0;border-bottom:1px 
 </style></head><body><main>
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
-<p class="mut">До 30 монет по 50 USDT · шорт-сітка з якорем (замок при пампі) · <b>можна втратити гроші</b></p>
+<p class="mut">До 50 монет по 50 USDT · шорт-сітка з якорем (замок при пампі) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><p class="err" id="err" role="alert"></p>
 <div class="mut" id="lim"></div><ul id="pos"></ul><ul id="log"></ul></main><script>
 const $=i=>document.getElementById(i);let S=null;
