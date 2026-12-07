@@ -241,6 +241,7 @@ STABLES = {"USDC", "FDUSD", "TUSD", "DAI", "USDE", "USDD", "PYUSD", "BUSD", "EUR
 PREFIX = "ss1"                 # ss1g — Sell сетки, ss1t — тейк, ss1a — якорь, ss1b — старый триггер пробоя (снимается)
 LONG, SHORT = 1, 2             # positionIdx в хедж-режиме
 DAY_LOSS = Decimal("0.25")     # счёт потерял за день 25% — снять всё, закрыть всё, до конца суток (UTC) не торговать
+REBASE = "2026-12-07"          # рахунок поповнили: один раз узяти нинішній баланс за старт доби
 POLL = 4
 
 
@@ -871,9 +872,15 @@ class ShortBot:
         equity, today = bal["_equity"], time.strftime("%Y-%m-%d", time.gmtime())
         with self.lock:
             if self.st.get("day") != today:
-                self.st.update(day=today, day_equity=str(equity), locked=False)
+                self.st.update(day=today, day_equity=str(equity), locked=False, rebase=REBASE)
                 self.save()
                 self.say(f"новий день {today}: баланс {equity:.2f}, ліміт спрацює на {equity * (1 - DAY_LOSS):.2f} USDT")
+            elif self.st.get("rebase") != REBASE and not self.st.get("locked") and equity > 0:
+                old = Decimal(self.st["day_equity"])
+                self.st.update(day_equity=str(equity), start_equity=str(equity), rebase=REBASE)
+                self.save()
+                self.say(f"ліміт перераховано після поповнення: старт {old:.2f} → {equity:.2f}, "
+                         f"спрацює на {equity * (1 - DAY_LOSS):.2f} USDT")
             base = Decimal(self.st["day_equity"])
             if not self.st.get("locked") and base > 0 and equity <= base * (1 - DAY_LOSS):
                 self.st.update(locked=True, enabled=False)
