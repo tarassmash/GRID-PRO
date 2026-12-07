@@ -1011,7 +1011,7 @@ nav button.sel{background:#232b38;color:#fff}
 .head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;font-size:15px}
 .head b{min-width:0}.head span{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
 table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;margin:8px 0}
-td,th{border:1px solid #2c3340;padding:9px 4px;text-align:center;white-space:nowrap}th{color:#8b93a1;font-weight:400}
+td,th{border:1px solid #2c3340;padding:9px 1px;text-align:center;white-space:nowrap}th{color:#8b93a1;font-weight:400}
 td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 #go{width:100%;padding:13px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer}#go:disabled{opacity:.5}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
@@ -1055,22 +1055,22 @@ function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.e
 async function get(u){const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
 async function poll(){try{S=await get("/api/status");show()}catch(e){$("err").textContent="немає звʼязку з сервером"}}
 const pct=v=>String(+(v*100).toFixed(1)).replace(".",",")+"%";
-function showTest(p,j){p.textContent="";const go=el("button",j.running?"Рахую… "+j.progress:"Перерахувати на свіжих цінах (2–5 хв)");
+function showTest(p,j){p.textContent="";const go=el("button",j.running?"Рахую… "+j.progress:"Перерахувати на свіжих цінах (3–8 хв)");
  go.id="go";go.disabled=j.running;go.onclick=async()=>{go.disabled=true;await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});more()};p.append(go);
  if(j.error)p.append(el("p","не вдалося: "+j.error,"err"));
  const R=j.result;if(!R){p.append(el("p","Результатів ще немає.","mut"));return}
  const near=(a,b)=>Math.abs(a-b)<1e-9,find=(tp,gap)=>R.rows.find(r=>near(r.tp,tp)&&near(r.gap,gap)),isNow=r=>near(r.tp,R.now.tp)&&near(r.gap,R.now.gap);
  p.append(el("h3","Підсумок за "+R.days+" днів, USDT"));
- const tb=el("table"),head=el("tr");head.append(el("th","якір ↓ тейк →"));for(const tp of R.takes)head.append(el("th",pct(tp)));tb.append(head);
+ const tb=el("table"),head=el("tr");head.append(el("th","якір\\\\тейк"));for(const tp of R.takes)head.append(el("th",pct(tp)));tb.append(head);
  for(const gap of R.gaps){const tr=el("tr");tr.append(el("th",pct(gap)));
-  for(const tp of R.takes){const r=find(tp,gap);tr.append(el("td",sign(r.total),tone(r.total)+(isNow(r)?" cur":"")))}tb.append(tr)}
+  for(const tp of R.takes){const r=find(tp,gap);tr.append(el("td",sign(r.total,0),tone(r.total)+(isNow(r)?" cur":"")))}tb.append(tr)}
  p.append(tb);
  p.append(card("Як читати","","",["Жовта рамка: ваші теперішні налаштування.",
   "Підсумок = прибуток з тейків − мінус, замкнений у замках ± відкриті шорти.",
   R.coins+" монет, 10 місць по "+R.pos+" USDT, комісії враховані. Пораховано "+when(R.t)+"."],
-  "Це минуле, а не обіцянка. Не враховано проковзування, фандинг і ваш ручний вихід із замків: кожен замок пораховано як зафіксований мінус, а монета через годину торгується знову. Гроші в симуляції не обмежені: на малому депозиті замки займуть маржу, і бот перестане брати нові монети."));
- p.append(el("h3","Детально, від кращого"));
- for(const r of [...R.rows].sort((a,b)=>b.total-a.total))p.append(card("тейк "+pct(r.tp)+" · якір "+pct(r.gap)+(isNow(r)?" (зараз)":""),sign(r.total),tone(r.total),
+  "Це минуле, а не обіцянка. З дальнім якорем один замок дуже дорогий (при 20% це понад 20 USDT на 100), і денний ліміт чи ліквідація настали б раніше, ніж показує симуляція. Не враховано проковзування, фандинг і ваш ручний вихід із замків: кожен замок пораховано як зафіксований мінус, а монета через годину торгується знову. Гроші в симуляції не обмежені: на малому депозиті замки займуть маржу, і бот перестане брати нові монети."));
+ p.append(el("h3","10 кращих варіантів і ваш теперішній"));
+ for(const r of [...R.rows].sort((a,b)=>b.total-a.total).filter((r,i)=>i<10||isNow(r)))p.append(card("тейк "+pct(r.tp)+" · якір "+pct(r.gap)+(isNow(r)?" (зараз)":""),sign(r.total),tone(r.total),
   ["тейків: "+r.takes+" ("+sign(r.take_sum)+")","замків: "+r.locks+" ("+sign(-r.lock_sum)+")","відкритих шортів у кінці: "+r.open_n+" ("+sign(r.open_sum)+")",
    "перша половина тижня "+sign(r.first)+" · друга "+sign(r.second)]))}
 async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name);
