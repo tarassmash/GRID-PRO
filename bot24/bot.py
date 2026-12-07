@@ -8,11 +8,14 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import backtest
+
 ON_SERVER = bool(os.environ.get("PORT") or os.environ.get("RAILWAY_ENVIRONMENT"))
 PORT = int(os.environ.get("PORT") or 8765)
 DATA_DIR = os.environ.get("DATA_DIR") or (os.path.isdir("/data") and "/data") or os.path.dirname(os.path.abspath(__file__))
 STATE_PATH = os.path.join(DATA_DIR, "short_state.json")
 LOG_PATH = os.path.join(DATA_DIR, "short_log.jsonl")
+TEST_PATH = os.path.join(DATA_DIR, "backtest.json")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 KEY, SECRET = os.environ.get("BYBIT_API_KEY", ""), os.environ.get("BYBIT_API_SECRET", "")
 NETWORK = os.environ.get("BYBIT_ENV") or "mainnet"
@@ -325,6 +328,12 @@ class ShortBot:
         self.log, self.view, self.error = load_log(), {"equity": None, "positions": [], "armed": 0}, ""
         self.note, self._hist, self._hist_t, self._written = "", None, 0, len(self.log)
         self.wake = threading.Event()
+        self.test = {"running": False, "progress": "", "error": "", "result": None}
+        try:
+            with open(TEST_PATH, encoding="utf-8") as f:
+                self.test["result"] = json.load(f)
+        except (OSError, ValueError):
+            pass
         self.budget = Decimal(0)
         self._inst, self._inst_t, self._scan, self._scan_t, self._top, self._top_t = {}, 0, [], 0, [], 0
 
@@ -934,6 +943,36 @@ class ShortBot:
             self.wake.wait(POLL)
             self.wake.clear()
 
+    # ---------- перевірка на історії (тільки читає ціни) ----------
+    def start_test(self):
+        with self.lock:
+            if self.test["running"]:
+                return
+            self.test.update(running=True, error="", progress="починаю")
+        threading.Thread(target=self.run_test, daemon=True).start()
+
+    def run_test(self):
+        params = {"pos": float(POS), "levels": LEVELS, "first": float(FIRST), "step": float(STEP),
+                  "follow": float(FOLLOW), "idle": IDLE_SEC, "cooldown": COOLDOWN, "slots": MAX_SLOTS,
+                  "pump_skip": PUMP_SKIP}
+        try:
+            result = backtest.run(self.pub, self.top(), params, lambda text: self.test.update(progress=text))
+            result["now"] = {"tp": float(TP), "gap": float(ANCHOR)}
+            for r in result["rows"]:            # в журнал сервера Railway
+                print(f"перевірка {result['days']}д {result['coins']} монет: тейк {r['tp']:.1%} якір {r['gap']:.0%}: "
+                      f"тейків {r['takes']} {r['take_sum']:+.2f}, замків {r['locks']} {-r['lock_sum']:+.2f}, "
+                      f"відкриті {r['open_n']} {r['open_sum']:+.2f}, разом {r['total']:+.2f} "
+                      f"(половини {r['first']:+.2f} / {r['second']:+.2f})", flush=True)
+            self.test.update(result=result)
+            os.makedirs(DATA_DIR, exist_ok=True)
+            with open(TEST_PATH, "w", encoding="utf-8") as f:
+                json.dump(result, f)
+        except Exception as e:
+            print("перевірка не вдалася:", e, flush=True)
+            self.test.update(error=str(e))
+        finally:
+            self.test.update(running=False, progress="")
+
     def status(self):
         eq, start = self.view["equity"], self.st.get("start_equity")
         day = self.st.get("day_equity")
@@ -966,6 +1005,10 @@ nav button.sel{background:#232b38;color:#fff}
 .card{text-align:left;border:1px solid #232833;border-radius:12px;padding:10px 12px;margin:8px 0;font-size:13px;overflow-wrap:break-word}
 .head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;font-size:15px}
 .head b{min-width:0}.head span{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;margin:8px 0}
+td,th{border:1px solid #2c3340;padding:9px 4px;text-align:center;white-space:nowrap}th{color:#8b93a1;font-weight:400}
+td.cur{outline:2px solid #e0a526;outline-offset:-2px}
+#go{width:100%;padding:13px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer}#go:disabled{opacity:.5}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
@@ -978,8 +1021,8 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <p>3. На 5% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну; замки стоять окремо і не займають 10 робочих місць, але гроші в них зайняті.</p>
 <p>4. Якщо рахунок за добу впав на 25%, знімається і закривається все на рахунку, бот вимикається.</p>
 </details>
-<nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-hist">Угоди 24 год</button></nav>
-<section id="p-now"></section><section id="p-log" hidden></section><section id="p-hist" hidden></section>
+<nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-hist">Угоди 24 год</button><button id="t-test">Перевірка</button></nav>
+<section id="p-now"></section><section id="p-log" hidden></section><section id="p-hist" hidden></section><section id="p-test" hidden></section>
 </main><script>
 const $=i=>document.getElementById(i);let S=null,tab="now";
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
@@ -1006,9 +1049,29 @@ function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.e
   p.append(el("h3","🔒 Замки окремо: "+locks.length+" · разом "+sign(sum)+" USDT"));locks.forEach(add)}}
 async function get(u){const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
 async function poll(){try{S=await get("/api/status");show()}catch(e){$("err").textContent="немає звʼязку з сервером"}}
+const pct=v=>String(+(v*100).toFixed(1)).replace(".",",")+"%";
+function showTest(p,j){p.textContent="";const go=el("button",j.running?"Рахую… "+j.progress:"Перерахувати на свіжих цінах (2–5 хв)");
+ go.id="go";go.disabled=j.running;go.onclick=async()=>{go.disabled=true;await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});more()};p.append(go);
+ if(j.error)p.append(el("p","не вдалося: "+j.error,"err"));
+ const R=j.result;if(!R){p.append(el("p","Результатів ще немає.","mut"));return}
+ const near=(a,b)=>Math.abs(a-b)<1e-9,find=(tp,gap)=>R.rows.find(r=>near(r.tp,tp)&&near(r.gap,gap)),isNow=r=>near(r.tp,R.now.tp)&&near(r.gap,R.now.gap);
+ p.append(el("h3","Підсумок за "+R.days+" днів, USDT"));
+ const tb=el("table"),head=el("tr");head.append(el("th","якір ↓ тейк →"));for(const tp of R.takes)head.append(el("th",pct(tp)));tb.append(head);
+ for(const gap of R.gaps){const tr=el("tr");tr.append(el("th",pct(gap)));
+  for(const tp of R.takes){const r=find(tp,gap);tr.append(el("td",sign(r.total),tone(r.total)+(isNow(r)?" cur":"")))}tb.append(tr)}
+ p.append(tb);
+ p.append(card("Як читати","","",["Жовта рамка: ваші теперішні налаштування.",
+  "Підсумок = прибуток з тейків − мінус, замкнений у замках ± відкриті шорти.",
+  R.coins+" монет, 10 місць по 50 USDT, комісії враховані. Пораховано "+when(R.t)+"."],
+  "Це минуле, а не обіцянка. Не враховано проковзування, фандинг і ваш ручний вихід із замків. Гроші в симуляції не обмежені: на малому депозиті замки займуть маржу, і бот перестане брати нові монети."));
+ p.append(el("h3","Детально, від кращого"));
+ for(const r of [...R.rows].sort((a,b)=>b.total-a.total))p.append(card("тейк "+pct(r.tp)+" · якір "+pct(r.gap)+(isNow(r)?" (зараз)":""),sign(r.total),tone(r.total),
+  ["тейків: "+r.takes+" ("+sign(r.take_sum)+")","замків: "+r.locks+" ("+sign(-r.lock_sum)+")","відкритих шортів у кінці: "+r.open_n+" ("+sign(r.open_sum)+")",
+   "перша половина тижня "+sign(r.first)+" · друга "+sign(r.second)]))}
 async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name);
  try{
-  if(name==="log"){const j=await get("/api/log");p.textContent="";
+  if(name==="test"){showTest(p,await get("/api/backtest"))}
+  else if(name==="log"){const j=await get("/api/log");p.textContent="";
    if(!j.log.length)p.append(el("p","Записів ще немає. Журнал ведеться з цього оновлення; раніші угоди дивіться на вкладці «Угоди».","mut"));
    for(const l of j.log){const c=el("div",undefined,"card");c.append(el("div",when(l.t),"mut"),el("div",l.text));if(l.why)c.append(el("div",l.why,"why"));p.append(c)}}
   else{const h=await get("/api/history");p.textContent="";const total=h.plus+h.minus;
@@ -1017,11 +1080,11 @@ async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name)
      "За даними Bybit по всьому рахунку, включно з іншими ботами та ручними угодами."));
    for(const t of h.trades)p.append(card(t.symbol+" · "+t.side,sign(t.pnl,3),tone(t.pnl),[when(t.t)+" · кількість "+t.qty,"вхід "+t.entry+" → вихід "+t.exit]))}
  }catch(e){p.textContent="";p.append(el("p","не вдалося завантажити: "+e.message,"err"))}}
-for(const name of ["now","log","hist"])$("t-"+name).onclick=()=>{tab=name;for(const n of ["now","log","hist"]){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
+const TABS=["now","log","hist","test"];for(const name of TABS)$("t-"+name).onclick=()=>{tab=name;for(const n of TABS){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
 $("b").onclick=async()=>{$("b").disabled=true;await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.enabled})});poll()};
 $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і знову торгувати? Можна втратити ще 25% і більше."))return;
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});poll()};
-poll();setInterval(poll,3000);setInterval(more,15000);
+poll();setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
 </script></body></html>"""
 
 BOT = None
@@ -1065,6 +1128,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/log":
             with BOT.lock:
                 return self._send(200, {"log": BOT.log[:500]})
+        if self.path == "/api/backtest":
+            return self._send(200, BOT.test)
         if self.path == "/api/history":
             try:
                 return self._send(200, BOT.history())
@@ -1075,10 +1140,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._auth_ok():
             return self._send(401, {"error": "auth"}, auth=True)
-        if self.path not in ("/api/toggle", "/api/reset") or not (self.headers.get("Content-Type") or "").startswith("application/json"):
+        if self.path not in ("/api/toggle", "/api/reset", "/api/backtest") or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self._send(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length") or 0)
         on = json.loads(self.rfile.read(n) or b"{}").get("on") is True
+        if self.path == "/api/backtest":
+            BOT.start_test()
+            return self._send(200, BOT.test)
         if self.path == "/api/reset":
             BOT.reset_limit()
             return self._send(200, BOT.status())
@@ -1095,6 +1163,8 @@ def main():
         BOT.set_enabled(False)
     if KEY and SECRET:
         threading.Thread(target=BOT.run, daemon=True).start()
+    if ON_SERVER and not BOT.test["result"]:               # перший раз порахувати самому
+        threading.Timer(30, BOT.start_test).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # ордера и тейки остаются на бирже
     print(f"шорт-бот: порт {PORT}, увімкнено: {BOT.st['enabled']}", flush=True)
     ThreadingHTTPServer(("0.0.0.0" if ON_SERVER else "127.0.0.1", PORT), Handler).serve_forever()

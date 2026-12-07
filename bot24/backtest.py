@@ -1,0 +1,171 @@
+"""Перевірка на історії: прогін правил шорт-бота по хвилинних свічках для різних тейків і відстаней якоря.
+
+Тільки читає публічні ціни Bybit. Ордерів не ставить і торгівлі не зачіпає."""
+import time
+from array import array
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+
+DAYS = 7
+COINS = 150                                   # стільки ж, скільки переглядає бот
+TAKES = (0.004, 0.008, 0.015)
+GAPS = (0.02, 0.03, 0.05, 0.08, 0.12)         # якір вище верхнього продажу
+MAKER, TAKER = 0.0002, 0.00055                # звичайні комісії Bybit
+NAN = float("nan")
+
+
+def load(pub, sym, start, n):
+    """Хвилинні свічки монети на спільній шкалі часу: (open, high, low, close), дірки — NaN."""
+    cols = [array("d", [NAN]) * n for _ in range(4)]
+    end = (start + n * 60) * 1000 - 1
+    while end > start * 1000:
+        rows = pub._req("GET", "/v5/market/kline", {"category": "linear", "symbol": sym, "interval": "1",
+                                                    "limit": 1000, "end": end}).get("list", [])
+        if not rows:
+            break
+        for r in rows:                         # нові спочатку
+            i = (int(r[0]) // 1000 - start) // 60
+            if 0 <= i < n:
+                for k in range(4):
+                    cols[k][i] = float(r[k + 1])
+        oldest = int(rows[-1][0])
+        if oldest > end:
+            break
+        end = oldest - 1
+    return cols
+
+
+def scores(cols, pump_skip, window=30):
+    """Як у боті: розмах за 30 хвилин; −1, якщо монета зараз пампиться або даних мало."""
+    o, h, lo, c = cols
+    n = len(o)
+    out = array("d", [-1.0]) * n
+    highs, lows, have = deque(), deque(), 0
+    for i in range(n):
+        if o[i] == o[i]:                       # не NaN
+            have += 1
+            while highs and h[highs[-1]] <= h[i]:
+                highs.pop()
+            while lows and lo[lows[-1]] >= lo[i]:
+                lows.pop()
+            highs.append(i)
+            lows.append(i)
+        old = i - window
+        if old >= 0 and o[old] == o[old]:
+            have -= 1
+        while highs and highs[0] <= old:
+            highs.popleft()
+        while lows and lows[0] <= old:
+            lows.popleft()
+        if old + 1 < 0 or have < 25 or c[i] != c[i]:
+            continue
+        first = o[old + 1]
+        if first != first or first <= 0 or lo[lows[0]] <= 0 or (c[i] / first - 1) * 100 > pump_skip:
+            continue
+        out[i] = h[highs[0]] / lo[lows[0]] - 1
+    return out
+
+
+class Slot:
+    __slots__ = ("levels", "k", "size", "cost", "fees", "anchor", "born", "last")
+
+    def __init__(self, price, t, gap, p):
+        self.levels = [price * (1 + p["first"] + p["step"] * i) for i in range(p["levels"])]
+        self.anchor = self.levels[-1] * (1 + gap)
+        self.k, self.size, self.cost, self.fees, self.born, self.last = 0, 0.0, 0.0, 0.0, t, price
+
+    def floating(self, price):
+        return self.cost - self.size * price - self.fees - self.size * price * MAKER if self.size else 0.0
+
+
+def simulate(data, scored, n, tp, gap, p):
+    """data: [(open, high, low, close)], scored: оцінки монет. Гроші не обмежені, замки ніхто не закриває."""
+    unit = p["pos"] / p["levels"]
+    idle, cooldown = p["idle"] // 60, p["cooldown"] // 60
+    slots, locked, cool = {}, set(), {}
+    takes = take_sum = locks = lock_sum = 0
+    mid, half = n // 2, 0.0
+    for t in range(30, n):
+        for ci in list(slots):
+            o, h, lo, c = data[ci]
+            if c[t] != c[t]:
+                continue
+            s = slots[ci]
+            # шлях ціни всередині свічки: зелена йде спочатку вниз, червона спочатку вгору
+            path = (o[t], lo[t], h[t], c[t]) if c[t] >= o[t] else (o[t], h[t], lo[t], c[t])
+            gone = False
+            for px in path:
+                if px > s.last:
+                    while s.k < len(s.levels) and px > s.levels[s.k]:
+                        level = s.levels[s.k]
+                        s.size += unit / s.levels[0]
+                        s.cost += unit / s.levels[0] * level
+                        s.fees += unit / s.levels[0] * level * MAKER
+                        s.k += 1
+                    if s.size and px >= s.anchor:          # замок: мінус зафіксовано (з комісіями на вхід і вихід)
+                        value = s.size * s.anchor
+                        locks += 1
+                        lock_sum += value - s.cost + s.fees + value * (TAKER + 2 * MAKER)
+                        locked.add(ci)
+                        gone = True
+                elif s.size:
+                    target = s.cost / s.size * (1 - tp)
+                    if px < target:
+                        takes += 1
+                        take_sum += s.cost - s.size * target - s.fees - s.size * target * MAKER
+                        gone = True
+                if gone:
+                    del slots[ci]
+                    break
+                s.last = px
+            if gone or s.size:
+                continue
+            if t - s.born >= idle:
+                del slots[ci]
+                cool[ci] = t + cooldown
+            elif c[t] < s.levels[0] * (1 - p["follow"]):
+                slots[ci] = Slot(c[t], t, gap, p)
+        if len(slots) < p["slots"]:
+            free = [(sc[t], ci) for ci, sc in enumerate(scored)
+                    if sc[t] >= 0 and ci not in slots and ci not in locked and cool.get(ci, 0) <= t]
+            free.sort(reverse=True)
+            for _, ci in free[:p["slots"] - len(slots)]:
+                slots[ci] = Slot(data[ci][3][t], t, gap, p)
+        if t == mid:
+            half = take_sum - lock_sum + sum(s.floating(s.last) for s in slots.values())
+    open_n = sum(1 for s in slots.values() if s.size)
+    open_sum = sum(s.floating(s.last) for s in slots.values())
+    total = take_sum - lock_sum + open_sum
+    return {"tp": tp, "gap": gap, "takes": takes, "take_sum": round(take_sum, 2), "locks": locks,
+            "lock_sum": round(lock_sum, 2), "open_n": open_n, "open_sum": round(open_sum, 2),
+            "total": round(total, 2), "first": round(half, 2), "second": round(total - half, 2)}
+
+
+def run(pub, symbols, p, progress=lambda text: None):
+    n = DAYS * 24 * 60
+    start = (int(time.time()) // 60 - n) * 60       # тільки закриті хвилини
+    symbols, data, done = symbols[:COINS], [], [0]
+
+    def one(sym):
+        try:
+            cols = load(pub, sym, start, n)
+        except Exception:                           # одна монета без історії не має зривати перевірку
+            cols = None
+        done[0] += 1
+        progress(f"завантажую ціни: {done[0]} з {len(symbols)} монет")
+        return cols
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        data = [c for c in ex.map(one, symbols) if c]
+    if len(data) < len(symbols) // 2 or not data:
+        raise RuntimeError(f"Bybit віддав історію лише по {len(data)} з {len(symbols)} монет, спробуйте пізніше")
+    progress("рахую оцінки монет")
+    scored = [scores(c, p["pump_skip"]) for c in data]
+    rows = []
+    for tp in TAKES:
+        for gap in GAPS:
+            progress(f"прогін {len(rows) + 1} з {len(TAKES) * len(GAPS)}")
+            rows.append(simulate(data, scored, n, tp, gap, p))
+            time.sleep(0.05)                        # віддати час торговому потоку
+    return {"t": int(time.time()), "days": DAYS, "coins": len(data), "takes": list(TAKES), "gaps": list(GAPS),
+            "rows": rows}
