@@ -605,10 +605,27 @@ class ShortBot:
                        "fee": float(r.get("openFee") or 0) + float(r.get("closeFee") or 0),
                        "pnl": float(r.get("closedPnl") or 0)} for r in rows]
             trades.sort(key=lambda x: x["t"], reverse=True)
+            now = time.time()
+            hours = []
+            for i in range(23, -1, -1):
+                t0, t1 = int(now - (i + 1) * 3600), (int(now - i * 3600) if i else int(now) + 5)
+                sel = [x for x in trades if t0 <= x["t"] < t1]
+                hours.append({"t": t0, "pnl": sum(x["pnl"] for x in sel), "n": len(sel)})
+            asc, cum, curve = sorted(trades, key=lambda x: x["t"]), 0.0, []
+            for x in asc:
+                cum += x["pnl"]
+                curve.append([x["t"], round(cum, 4)])
+            if len(curve) > 400:
+                keep = max(1, len(curve) // 400)
+                curve = curve[::keep] + ([curve[-1]] if curve[-1] != curve[::keep][-1] else [])
+            total = sum(x["pnl"] for x in trades)
+            span_h = max(1.0, min(24.0, (now - asc[0]["t"]) / 3600)) if asc else 1.0
             self._hist = {"count": len(trades), "wins": sum(1 for x in trades if x["pnl"] > 0),
                           "plus": sum(x["pnl"] for x in trades if x["pnl"] > 0),
                           "minus": sum(x["pnl"] for x in trades if x["pnl"] <= 0),
-                          "fees": sum(x["fee"] for x in trades), "trades": trades[:300]}
+                          "fees": sum(x["fee"] for x in trades), "trades": trades[:300],
+                          "hours": hours, "hour": hours[-1], "curve": curve, "span_h": span_h,
+                          "per_hour": total / span_h, "now": int(now)}
             self._hist_t = time.time()
         return self._hist
 
@@ -1092,15 +1109,15 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет по 200 USDT · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
-<div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
+<div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
 <details><summary>Як працює бот</summary>
 <p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі: перший на 3% вище ціни, наступні ще через 3%, 6% і 12% (разом до 200 USDT на монету, максимальне плече).</p>
 <p>2. Коли продажі виконуються, відкривається шорт. Тейк на 3% нижче середньої ціни фіксує прибуток.</p>
 <p>3. На 10% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну. Якщо закриєте одну сторону, на другу бот поставить стоп 3% від ціни; замки стоять окремо і не займають 20 робочих місць, але гроші в них зайняті.</p>
 <p>4. Якщо рахунок за добу впав на 50%, знімається і закривається все на рахунку, бот вимикається.</p>
 </details>
-<nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-hist">Угоди 24 год</button><button id="t-test">Перевірка</button></nav>
-<section id="p-now"></section><section id="p-log" hidden></section><section id="p-hist" hidden></section><section id="p-test" hidden></section>
+<nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-pnl">Дохід</button><button id="t-hist">Угоди 24 год</button><button id="t-test">Перевірка</button></nav>
+<section id="p-now"></section><section id="p-log" hidden></section><section id="p-pnl" hidden></section><section id="p-hist" hidden></section><section id="p-test" hidden></section>
 </main><script>
 const $=i=>document.getElementById(i);let S=null,tab="now";
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
@@ -1127,6 +1144,34 @@ function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.e
   p.append(el("h3","🔒 Замки окремо: "+locks.length+" · разом "+sign(sum)+" USDT"));locks.forEach(add)}}
 async function get(u){const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
 async function poll(){try{S=await get("/api/status");show()}catch(e){$("err").textContent="немає звʼязку з сервером"}}
+
+const hh=t=>new Date(t*1000).toLocaleTimeString("uk-UA",{hour:"2-digit",minute:"2-digit"});
+function curveSvg(h){const W=600,H=220,L=46,R=8,T=14,B=22,now=h.now,t0=now-86400,pts=[[t0,0],...h.curve.filter(p=>p[0]>=t0)];
+ const last=pts[pts.length-1][1];pts.push([now,last]);
+ let lo=Math.min(0,...pts.map(p=>p[1])),hi=Math.max(0,...pts.map(p=>p[1]));if(hi-lo<1){hi+=.5;lo-=.5}
+ const X=t=>L+(t-t0)/86400*(W-L-R),Y=v=>T+(hi-v)/(hi-lo)*(H-T-B),col=last>=0?"#4cc38a":"#ff7b86";
+ let d="";pts.forEach((p,i)=>{d+=(i?"L":"M")+X(p[0]).toFixed(1)+" "+Y(p[1]).toFixed(1)});
+ const area=d+"L"+X(now).toFixed(1)+" "+Y(0).toFixed(1)+"L"+X(t0).toFixed(1)+" "+Y(0).toFixed(1)+"Z";
+ let g="";for(const v of [hi,0,lo])g+=`<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="${v===0?"#6b7385":"#2c3340"}" stroke-dasharray="${v===0?"":"3 4"}"/><text x="${L-5}" y="${Y(v)+4}" text-anchor="end" fill="#8b93a1" font-size="11">${v.toFixed(Math.abs(hi-lo)<5?1:0)}</text>`;
+ for(let k=0;k<=4;k++){const t=t0+k*21600;g+=`<text x="${X(t)}" y="${H-5}" text-anchor="${k?k===4?"end":"middle":"start"}" fill="#8b93a1" font-size="11">${hh(t)}</text>`}
+ const dots=h.curve.length<=60?h.curve.filter(p=>p[0]>=t0).map(p=>`<circle cx="${X(p[0]).toFixed(1)}" cy="${Y(p[1]).toFixed(1)}" r="2" fill="${col}"/>`).join(""):"";
+ return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${g}<path d="${area}" fill="${col}" fill-opacity=".14"/><path d="${d}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"/>${dots}</svg>`}
+function barsSvg(h){const W=600,H=190,L=46,R=8,T=16,B=22,hs=h.hours,mx=Math.max(.5,...hs.map(x=>Math.abs(x.pnl)));
+ const hi=Math.max(0,...hs.map(x=>x.pnl),.3),lo=Math.min(0,...hs.map(x=>x.pnl)),Y=v=>T+(hi-v)/(hi-lo)*(H-T-B),bw=(W-L-R)/24;
+ let g=`<line x1="${L}" x2="${W-R}" y1="${Y(0)}" y2="${Y(0)}" stroke="#6b7385"/><text x="${L-5}" y="${Y(hi)+4}" text-anchor="end" fill="#8b93a1" font-size="11">${hi.toFixed(1)}</text><text x="${L-5}" y="${Y(0)+4}" text-anchor="end" fill="#8b93a1" font-size="11">0</text>`;
+ if(lo<0)g+=`<text x="${L-5}" y="${Y(lo)+4}" text-anchor="end" fill="#8b93a1" font-size="11">${lo.toFixed(1)}</text>`;
+ hs.forEach((x,i)=>{const x0=L+i*bw+2,y1=Y(Math.max(0,x.pnl)),y2=Y(Math.min(0,x.pnl)),c=x.pnl>=0?"#4cc38a":"#ff7b86";
+  g+=`<rect x="${x0}" y="${y1}" width="${bw-4}" height="${Math.max(1,y2-y1)}" rx="2" fill="${c}" fill-opacity="${i===23?1:.85}"/>`;
+  if(Math.abs(x.pnl)>=.35*mx)g+=`<text x="${x0+(bw-4)/2}" y="${x.pnl>=0?y1-3:y2+11}" text-anchor="middle" fill="#cfd5df" font-size="9.5">${x.pnl>0?"+":""}${x.pnl.toFixed(1)}</text>`;
+  if(i%3===0||i===23)g+=`<text x="${x0+(bw-4)/2}" y="${H-5}" text-anchor="middle" fill="#8b93a1" font-size="10">${new Date(x.t*1000).toLocaleTimeString("uk-UA",{hour:"2-digit"})}:00</text>`});
+ return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${g}</svg>`}
+function showPnl(p,h){p.textContent="";const total=h.plus+h.minus,hr=h.hour;
+ p.append(card("За останню годину",sign(hr.pnl)+" USDT",tone(hr.pnl),["угод: "+hr.n]));
+ p.append(card("За 24 години",sign(total)+" USDT",tone(total),["середнє за годину: "+sign(h.per_hour)+" USDT (за "+h.span_h.toFixed(1)+" год)","угод: "+h.count+", з прибутком: "+h.wins+" · комісії вже враховані"]));
+ const c1=el("div",undefined,"card");c1.append(el("div","Накопичений дохід за 24 год, USDT","head"));const d1=el("div");d1.innerHTML=curveSvg(h);c1.append(d1);
+ c1.append(el("div","Кожен злам лінії вниз — збиткова угода, підйом — прибуткова.","why"));p.append(c1);
+ const c2=el("div",undefined,"card");c2.append(el("div","Дохід по годинах, USDT (останній стовпчик — поточна година)","head"));const d2=el("div");d2.innerHTML=barsSvg(h);c2.append(d2);p.append(c2)}
+async function hourLine(){try{const h=await get("/api/history");$("hr").textContent="за годину: "+sign(h.hour.pnl)+" USDT ("+h.hour.n+" угод) · за 24 год: "+sign(h.plus+h.minus)+" · середнє: "+sign(h.per_hour)+"/год";$("hr").className="mut "+tone(h.hour.pnl)}catch(e){}}
 const pct=v=>String(+(v*100).toFixed(1)).replace(".",",")+"%";
 function showTest(p,j){p.textContent="";const go=el("button",j.running?"Рахую… "+j.progress:"Перерахувати на свіжих цінах (3–8 хв)");
  go.id="go";go.disabled=j.running;go.onclick=async()=>{go.disabled=true;await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});more()};p.append(go);
@@ -1156,6 +1201,7 @@ function showTest(p,j){p.textContent="";const go=el("button",j.running?"Раху
 async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name);
  try{
   if(name==="test"){showTest(p,await get("/api/backtest"))}
+  else if(name==="pnl"){showPnl(p,await get("/api/history"))}
   else if(name==="log"){const j=await get("/api/log");p.textContent="";
    if(!j.log.length)p.append(el("p","Записів ще немає. Журнал ведеться з цього оновлення; раніші угоди дивіться на вкладці «Угоди».","mut"));
    for(const l of j.log){const c=el("div",undefined,"card");c.append(el("div",when(l.t),"mut"),el("div",l.text));if(l.why)c.append(el("div",l.why,"why"));p.append(c)}}
@@ -1165,11 +1211,11 @@ async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name)
      "За даними Bybit по всьому рахунку, включно з іншими ботами та ручними угодами."));
    for(const t of h.trades)p.append(card(t.symbol+" · "+t.side,sign(t.pnl,3),tone(t.pnl),[when(t.t)+" · кількість "+t.qty,"вхід "+t.entry+" → вихід "+t.exit]))}
  }catch(e){p.textContent="";p.append(el("p","не вдалося завантажити: "+e.message,"err"))}}
-const TABS=["now","log","hist","test"];for(const name of TABS)$("t-"+name).onclick=()=>{tab=name;for(const n of TABS){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
+const TABS=["now","log","pnl","hist","test"];for(const name of TABS)$("t-"+name).onclick=()=>{tab=name;for(const n of TABS){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
 $("b").onclick=async()=>{$("b").disabled=true;await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.enabled})});poll()};
 $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і знову торгувати? Можна втратити ще 50% і більше."))return;
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});poll()};
-poll();setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
+poll();hourLine();setInterval(hourLine,30000);setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
 </script></body></html>"""
 
 BOT = None
