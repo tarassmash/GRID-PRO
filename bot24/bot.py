@@ -1109,7 +1109,7 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <button id="b" disabled>…</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет по 200 USDT · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
-<div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
+<div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
 <details><summary>Як працює бот</summary>
 <p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі: перший на 3% вище ціни, наступні ще через 3%, 6% і 12% (разом до 200 USDT на монету, максимальне плече).</p>
 <p>2. Коли продажі виконуються, відкривається шорт. Тейк на 3% нижче середньої ціни фіксує прибуток.</p>
@@ -1171,7 +1171,8 @@ function showPnl(p,h){p.textContent="";const total=h.plus+h.minus,hr=h.hour;
  const c1=el("div",undefined,"card");c1.append(el("div","Накопичений дохід за 24 год, USDT","head"));const d1=el("div");d1.innerHTML=curveSvg(h);c1.append(d1);
  c1.append(el("div","Кожен злам лінії вниз — збиткова угода, підйом — прибуткова.","why"));p.append(c1);
  const c2=el("div",undefined,"card");c2.append(el("div","Дохід по годинах, USDT (останній стовпчик — поточна година)","head"));const d2=el("div");d2.innerHTML=barsSvg(h);c2.append(d2);p.append(c2)}
-async function hourLine(){try{const h=await get("/api/history");$("hr").textContent="за годину: "+sign(h.hour.pnl)+" USDT ("+h.hour.n+" угод) · за 24 год: "+sign(h.plus+h.minus)+" · середнє: "+sign(h.per_hour)+"/год";$("hr").className="mut "+tone(h.hour.pnl)}catch(e){}}
+async function hourLine(){try{const h=await get("/api/history");$("hr").textContent="за годину: "+sign(h.hour.pnl)+" USDT ("+h.hour.n+" угод) · за 24 год: "+sign(h.plus+h.minus)+" · середнє: "+sign(h.per_hour)+"/год";$("hr").className="mut "+tone(h.hour.pnl);
+ const m=$("mini");m.hidden=false;m.textContent="";const a=el("div","Дохід за 24 години, USDT: "+sign(h.plus+h.minus),"mut"),d1=el("div"),b=el("div","По годинах, USDT","mut"),d2=el("div");b.style.marginTop="8px";d1.innerHTML=curveSvg(h);d2.innerHTML=barsSvg(h);m.append(a,d1,b,d2)}catch(e){}}
 const pct=v=>String(+(v*100).toFixed(1)).replace(".",",")+"%";
 function showTest(p,j){p.textContent="";const go=el("button",j.running?"Рахую… "+j.progress:"Перерахувати на свіжих цінах (3–8 хв)");
  go.id="go";go.disabled=j.running;go.onclick=async()=>{go.disabled=true;await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});more()};p.append(go);
