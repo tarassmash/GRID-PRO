@@ -587,7 +587,7 @@ class ShortBot:
         lev, rows = plan
         margin = need_margin(lev)
         used = sum((Decimal(x["margin"]) for s_, x in self.st["slots"].items() if s_ != sym), Decimal(0))
-        if used + margin > self.budget:         # без запаса маржи якорю нечем будет купить
+        if not TRIG and used + margin > self.budget:         # без запаса маржи якорю нечем будет купить
             raise BybitError("не вистачає депозиту на сітку з якорем")
         slot["margin"] = str(margin)
         slot["born"] = time.time()
@@ -855,7 +855,7 @@ class ShortBot:
             try:
                 lev = Decimal(self.instruments()[sym]["leverageFilter"]["maxLeverage"])
                 margin = need_margin(lev)
-                if used + margin > budget or margin > available * Decimal("0.98"):
+                if (not TRIG and used + margin > budget) or margin > available * Decimal("0.98"):
                     short_of_money += 1
                     self.note = (f"На частину монет не вистачає грошей: зайнято під маржу {used:.2f} з {budget:.2f} USDT "
                                  f"(90% рахунку), вільно на біржі {available:.2f}.")
@@ -872,7 +872,7 @@ class ShortBot:
                 self.drop(sym, "сітку не виставлено")
                 if sym not in self.st["slots"]:
                     continue
-            used, available, placed = used + margin, available - margin, placed + 1
+            used, available, placed = (used, available, placed + 1) if TRIG else (used + margin, available - margin, placed + 1)
         if not short_of_money and self.working() < MAX_SLOTS:
             self.note = "Вільні місця є, але зараз немає більше монет, що підходять (ліквідні, без пампу, не на паузі)."
 
@@ -1153,7 +1153,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
-<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +1%, тейк 0.5%, докупка +10%, весь депозит, до 100 монет тригерами)</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
+<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +1%, тейк 0.5%, докупка +10%, весь депозит, до 100 монет, якір теж тригером без резерву)</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
