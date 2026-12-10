@@ -219,6 +219,7 @@ class Bybit:
 
 # ---------- настройки стратегии ----------
 USE = Decimal("0.90")          # доля депозита в работе…
+POS_CHOICES = (25, 50, 100, 200, 500)
 POS = Decimal("50")           # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
 MAX_SLOTS = 20                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
@@ -375,6 +376,17 @@ class ShortBot:
             if cool:
                 self.st["cool"][sym] = time.time() + cool
             self.save()
+
+    def set_pos(self, v):
+        """Размер позиции на монету выбирается перед запуском (пока бот стоит)."""
+        global POS
+        with self.lock:
+            if self.st["enabled"] or v not in POS_CHOICES or Decimal(v) == POS:
+                return
+            POS = Decimal(v)
+            self.st["pos"] = v
+            self.save()
+        self.say(f"позиція на монету: {v} USDT")
 
     def set_enabled(self, on):
         with self.lock:
@@ -1075,7 +1087,7 @@ class ShortBot:
                 "available": self.view.get("available"), "day_start": float(day) if day else None,
                 "locked": bool(self.st.get("locked")),
                 "limit": float(Decimal(day) * (1 - DAY_LOSS)) if day else None,
-                "enabled": self.st["enabled"],
+                "enabled": self.st["enabled"], "pos": int(POS), "pos_choices": list(POS_CHOICES),
                 "closing": not self.st["enabled"] and bool(self.st["slots"] or self.st["trig"]),
                 "equity": eq, "result": eq - float(start) if eq is not None and start else None,
                 "positions": self.view["positions"], "armed": self.view["armed"],
@@ -1107,8 +1119,9 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
+<div id="pw" style="margin:6px 0"><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
-<p class="mut">До 20 монет по 50 USDT · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
+<p class="mut">До 20 монет · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
 <details><summary>Як працює бот</summary>
 <p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі: перший на 3% вище ціни, наступні ще через 3%, 6% і 12% (разом до 50 USDT на монету, максимальне плече).</p>
@@ -1126,7 +1139,9 @@ const when=t=>new Date(t*1000).toLocaleString("uk-UA",{day:"2-digit",month:"2-di
 function card(left,right,rcls,lines,why){const c=el("div",undefined,"card"),h=el("div",undefined,"head");
  h.append(el("b",left));if(right)h.append(el("span",right,rcls));c.append(h);
  for(const t of lines||[])c.append(el("div",t));if(why)c.append(el("div",why,"why"));return c}
-function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.enabled?"on":"";
+function posUi(){const sel=$("pos");if(!sel.options.length){S.pos_choices.forEach(v=>sel.append(new Option(v,v)));sel.dataset.touched=""}
+ sel.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!sel.dataset.touched)sel.value=S.pos}
+function show(){posUi();const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.enabled?"on":"";
  $("r").hidden=!S.locked;
  b.textContent=S.closing?"ЗАКРИВАЮ…":S.enabled?"■ СТОП і закрити все":"▶ SELL";
  $("eq").textContent=S.equity==null?"—":S.equity.toFixed(2)+" USDT";
@@ -1213,9 +1228,10 @@ async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name)
    for(const t of h.trades)p.append(card(t.symbol+" · "+t.side,sign(t.pnl,3),tone(t.pnl),[when(t.t)+" · кількість "+t.qty,"вхід "+t.entry+" → вихід "+t.exit]))}
  }catch(e){p.textContent="";p.append(el("p","не вдалося завантажити: "+e.message,"err"))}}
 const TABS=["now","log","pnl","hist","test"];for(const name of TABS)$("t-"+name).onclick=()=>{tab=name;for(const n of TABS){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
-$("b").onclick=async()=>{$("b").disabled=true;await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.enabled})});poll()};
+$("b").onclick=async()=>{$("b").disabled=true;await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.enabled,pos:+$("pos").value})});poll()};
 $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і знову торгувати? Можна втратити ще 50% і більше."))return;
- await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});poll()};
+ await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value})});poll()};
+$("pos").onchange=()=>{$("pos").dataset.touched="1"};
 poll();hourLine();setInterval(hourLine,30000);setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
 </script></body></html>"""
 
@@ -1275,7 +1291,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in ("/api/toggle", "/api/reset", "/api/backtest") or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self._send(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length") or 0)
-        on = json.loads(self.rfile.read(n) or b"{}").get("on") is True
+        body = json.loads(self.rfile.read(n) or b"{}")
+        on = body.get("on") is True
+        if isinstance(body.get("pos"), int) and (on or self.path == "/api/reset"):
+            BOT.set_pos(body["pos"])
         if self.path == "/api/backtest":
             BOT.start_test()
             return self._send(200, BOT.test)
@@ -1290,7 +1309,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global BOT
+    global POS
     BOT = ShortBot(Bybit(KEY, SECRET, NETWORK, "linear"))
+    if BOT.st.get("pos") in POS_CHOICES:
+        POS = Decimal(BOT.st["pos"])
     if STOP_ALL:
         BOT.set_enabled(False)
     if KEY and SECRET:
