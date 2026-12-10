@@ -1212,16 +1212,38 @@ function barsSvg(h){const W=600,H=190,L=46,R=8,T=16,B=22,hs=h.hours,mx=Math.max(
   if(Math.abs(x.pnl)>=.35*mx)g+=`<text x="${x0+(bw-4)/2}" y="${x.pnl>=0?y1-3:y2+11}" text-anchor="middle" fill="#cfd5df" font-size="9.5">${x.pnl>0?"+":""}${x.pnl.toFixed(1)}</text>`;
   if(i%3===0||i===23)g+=`<text x="${x0+(bw-4)/2}" y="${H-5}" text-anchor="middle" fill="#8b93a1" font-size="10">${new Date(x.t*1000).toLocaleTimeString("uk-UA",{hour:"2-digit"})}:00</text>`});
  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${g}</svg>`}
-async function showPnl(p,h){const bt=await btcCard(h);p.textContent="";const total=h.plus+h.minus,hr=h.hour;
+async function showPnl(p,h){await loadBtc();p.textContent="";const total=h.plus+h.minus,hr=h.hour;
  p.append(card("За останню годину",sign(hr.pnl)+" USDT",tone(hr.pnl),["угод: "+hr.n]));
  p.append(card("За 24 години",sign(total)+" USDT",tone(total),["середнє за годину: "+sign(h.per_hour)+" USDT (за "+h.span_h.toFixed(1)+" год)","угод: "+h.count+", з прибутком: "+h.wins+" · комісії вже враховані"]));
- if(bt){const cb=el("div",undefined,"card");cb.append(el("div","Біткоїн BTCUSDT, свічки 5 хв, ті самі 24 години","head"));const db=el("div");db.innerHTML=bt;cb.append(db);cb.append(el("div","Час на графіках збігається: нижче крива доходу за той самий період.","why"));p.append(cb)}
+ if(BTCD.length){const cb=el("div",undefined,"card");cb.append(el("div","Дохід і біткоїн разом","head"));cb.append(comboEl(h));p.append(cb)}
  const c1=el("div",undefined,"card");c1.append(el("div","Накопичений дохід за 24 год, USDT","head"));const d1=el("div");d1.innerHTML=curveSvg(h);c1.append(d1);
  c1.append(el("div","Кожен злам лінії вниз — збиткова угода, підйом — прибуткова.","why"));p.append(c1);
  const c2=el("div",undefined,"card");c2.append(el("div","Дохід по годинах, USDT (останній стовпчик — поточна година)","head"));const d2=el("div");d2.innerHTML=barsSvg(h);c2.append(d2);p.append(c2)}
-async function btcCard(h){try{const j=await get("/api/btc");return btcSvg(j.c,h)}catch(e){return""}}
+let RNG=6,BTCD=[];
+async function loadBtc(){try{BTCD=(await get("/api/btc")).c}catch(e){}}
+function comboSvg(c,h,hrs){const W=600,H=230,L=46,R=50,T=14,B=22,now=h.now,t0=now-hrs*3600,cs=c.filter(k=>k[0]>=t0-300);if(cs.length<2)return"";
+ let v0=0;for(const p of h.curve)if(p[0]<t0)v0=p[1];const inc=[[t0,0],...h.curve.filter(p=>p[0]>=t0).map(p=>[p[0],p[1]-v0])],last=inc[inc.length-1][1];inc.push([now,last]);
+ let ih=Math.max(0,...inc.map(p=>p[1])),il=Math.min(0,...inc.map(p=>p[1]));if(ih-il<.5){ih+=.25;il-=.25}
+ let bh=Math.max(...cs.map(k=>k[4])),bl=Math.min(...cs.map(k=>k[4]));if(bh-bl<1)bh=bl+1;const pd=(bh-bl)*.05;bh+=pd;bl-=pd;
+ const X=t=>L+(t-t0)/(hrs*3600)*(W-L-R),YI=v=>T+(ih-v)/(ih-il)*(H-T-B),YB=v=>T+(bh-v)/(bh-bl)*(H-T-B),col=last>=0?"#4cc38a":"#ff7b86";
+ let g=`<line x1="${L}" x2="${W-R}" y1="${YI(0)}" y2="${YI(0)}" stroke="#6b7385"/>`;
+ for(const v of [ih,il])g+=`<text x="${L-5}" y="${YI(v)+4}" text-anchor="end" fill="${col}" font-size="11">${v.toFixed(1)}</text>`;
+ g+=`<text x="${L-5}" y="${YI(0)+4}" text-anchor="end" fill="${col}" font-size="11">0</text>`;
+ for(const v of [bh,bl])g+=`<text x="${W-R+5}" y="${YB(v)+4}" fill="#e0a526" font-size="11">${v.toFixed(0)}</text>`;
+ for(let k=0;k<=4;k++){const t=t0+k*hrs*900;g+=`<text x="${X(t)}" y="${H-5}" text-anchor="${k?k===4?"end":"middle":"start"}" fill="#8b93a1" font-size="11">${hh(t)}</text>`;if(k&&k<4)g+=`<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${H-B}" stroke="#232833"/>`}
+ const bp=cs.map((k,i)=>(i?"L":"M")+X(k[0]).toFixed(1)+" "+YB(k[4]).toFixed(1)).join(""),ip=inc.map((p,i)=>(i?"L":"M")+X(p[0]).toFixed(1)+" "+YI(p[1]).toFixed(1)).join("");
+ return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${g}<path d="${bp}" fill="none" stroke="#e0a526" stroke-width="1.6" stroke-linejoin="round"/><path d="${ip}" fill="none" stroke="${col}" stroke-width="2.4" stroke-linejoin="round"/></svg>`}
+function corr(c,h,hrs){const t0=h.now-hrs*3600,cs=c.filter(k=>k[0]>=t0-300),at=t=>{let v=0;for(const p of h.curve){if(p[0]<=t)v=p[1];else break}return v},xs=[],ys=[];
+ for(let i=6;i<cs.length;i+=6){xs.push((cs[i][4]/cs[i-6][4]-1)*100);ys.push(at(cs[i][0])-at(cs[i-6][0]))}
+ if(xs.length<6)return null;const m=a=>a.reduce((s,v)=>s+v,0)/a.length,mx=m(xs),my=m(ys);let a=0,b=0,d=0;
+ for(let i=0;i<xs.length;i++){a+=(xs[i]-mx)*(ys[i]-my);b+=(xs[i]-mx)**2;d+=(ys[i]-my)**2}return b&&d?a/Math.sqrt(b*d):null}
+function comboEl(h){const w=el("div"),bar=el("div"),d=el("div"),info=el("div","","why");bar.style.cssText="display:flex;gap:6px;margin:4px 0 6px";
+ function draw(){bar.textContent="";[3,6,12,24].forEach(n=>{const b=el("button",n+" год");b.style.cssText="flex:1;padding:6px;border:1px solid #2c3340;border-radius:8px;color:#fff;background:"+(n===RNG?"#3a4558":"#232b38");b.onclick=()=>{RNG=n;draw()};bar.append(b)});
+  d.innerHTML=comboSvg(BTCD,h,RNG);const r=corr(BTCD,h,RNG);
+  info.textContent="Жовта лінія — BTC (ціна справа), кольорова — ваш дохід за цей період (зліва, USDT)."+(r==null?"":" Звʼязок змін за 30 хв: "+(r>=0?"+":"")+r.toFixed(2)+(r<-.3?" — дохід росте, коли BTC падає":r>.3?" — дохід росте разом із BTC":" — звʼязку майже нема"))}
+ draw();w.append(bar,d,info);return w}
 async function hourLine(){try{const h=await get("/api/history");$("hr").textContent="за годину: "+sign(h.hour.pnl)+" USDT ("+h.hour.n+" угод) · за 24 год: "+sign(h.plus+h.minus)+" · середнє: "+sign(h.per_hour)+"/год";$("hr").className="mut "+tone(h.hour.pnl);
- const bt=await btcCard(h),m=$("mini");m.hidden=false;m.textContent="";const a=el("div","Дохід за 24 години, USDT: "+sign(h.plus+h.minus),"mut"),d1=el("div"),b=el("div","По годинах, USDT","mut"),d2=el("div"),k=el("div","Біткоїн, 5 хв (той самий час)","mut"),d0=el("div");b.style.marginTop="8px";k.style.margin="0 0 2px";d0.innerHTML=bt;d1.innerHTML=curveSvg(h);d2.innerHTML=barsSvg(h);m.append(...(bt?[k,d0]:[]),a,d1,b,d2)}catch(e){}}
+ await loadBtc();const m=$("mini");m.hidden=false;m.textContent="";const a=el("div","Дохід за 24 години, USDT: "+sign(h.plus+h.minus),"mut"),d1=el("div"),b=el("div","По годинах, USDT","mut"),d2=el("div");b.style.marginTop="8px";d1.innerHTML=curveSvg(h);d2.innerHTML=barsSvg(h);m.append(a,d1,b,d2);if(BTCD.length){const k=el("div","Дохід і біткоїн разом","mut");k.style.marginTop="8px";m.append(k,comboEl(h))}}catch(e){}}
 const pct=v=>String(+(v*100).toFixed(1)).replace(".",",")+"%";
 function showTest(p,j){p.textContent="";const go=el("button",j.running?"Рахую… "+j.progress:"Перерахувати на свіжих цінах (3–8 хв)");
  go.id="go";go.disabled=j.running;go.onclick=async()=>{go.disabled=true;await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});more()};p.append(go);
