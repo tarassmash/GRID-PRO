@@ -223,8 +223,8 @@ POS_CHOICES = (25, 50, 100, 200, 500)
 POS = Decimal("50")           # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
 MAX_SLOTS = 20                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
-MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03")),     # (уровней, первая Sell, тейк)
-         "fast": (1, Decimal("0.01"), Decimal("0.005"))}    # быстрый скальпинг: одна Sell на +1%, тейк 0.5%
+MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.90"), 20, 4),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку)
+         "fast": (1, Decimal("0.01"), Decimal("0.005"), Decimal("0.97"), 60, 10)}   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
 LEVELS = 4                     # Sell-лимиток в сетке
 FIRST = Decimal("0.03")        # первая Sell: на 3% выше цены
@@ -393,15 +393,15 @@ class ShortBot:
 
     def set_mode(self, m):
         """Режим выбирается перед запуском (пока бот стоит)."""
-        global MODE, LEVELS, FIRST, TP
+        global MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP
         with self.lock:
             if self.st["enabled"] or m not in MODES or m == MODE:
                 return
             MODE = m
-            LEVELS, FIRST, TP = MODES[m]
+            LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP = MODES[m]
             self.st["mode"] = m
             self.save()
-        self.say("режим: " + ("⚡ швидкий скальпінг (1 заявка +1%, тейк 0.5%)" if m == "fast" else "звичайна сітка"))
+        self.say("режим: " + ("⚡ швидкий скальпінг (1 заявка +1%, тейк 0.5%, майже весь депозит, до 60 монет)" if m == "fast" else "звичайна сітка"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -1102,7 +1102,7 @@ class ShortBot:
                 "available": self.view.get("available"), "day_start": float(day) if day else None,
                 "locked": bool(self.st.get("locked")),
                 "limit": float(Decimal(day) * (1 - DAY_LOSS)) if day else None,
-                "enabled": self.st["enabled"], "mode": MODE, "pos": int(POS), "pos_choices": list(POS_CHOICES),
+                "enabled": self.st["enabled"], "slots": MAX_SLOTS, "mode": MODE, "pos": int(POS), "pos_choices": list(POS_CHOICES),
                 "closing": not self.st["enabled"] and bool(self.st["slots"] or self.st["trig"]),
                 "equity": eq, "result": eq - float(start) if eq is not None and start else None,
                 "positions": self.view["positions"], "armed": self.view["armed"],
@@ -1134,7 +1134,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
-<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +1%, тейк 0.5%)</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
+<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +1%, тейк 0.5%, весь депозит)</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
@@ -1170,7 +1170,7 @@ function show(){posUi();const b=$("b");b.disabled=!!S.blocked||S.closing;b.class
  if(S.armed)p.append(card("Старі тригери","","",["знімаю, залишилось "+S.armed]));
  const add=c=>p.append(card(c.symbol+" · "+c.title,c.pnl?sign(c.pnl,3):"",tone(c.pnl),c.lines));
  const work=S.now.filter(c=>!c.lock),locks=S.now.filter(c=>c.lock);
- if(S.now.length)p.append(el("h3","Робочі боти: "+work.length+" з 20"));work.forEach(add);
+ if(S.now.length)p.append(el("h3","Робочі боти: "+work.length+" з "+S.slots));work.forEach(add);
  if(locks.length){const sum=locks.reduce((a,c)=>a+c.pnl,0);
   p.append(el("h3","🔒 Замки окремо: "+locks.length+" · разом "+sign(sum)+" USDT"));locks.forEach(add)}}
 async function get(u){const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
@@ -1328,11 +1328,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global BOT
-    global POS, MODE, LEVELS, FIRST, TP
+    global POS, MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP
     BOT = ShortBot(Bybit(KEY, SECRET, NETWORK, "linear"))
     if BOT.st.get("mode") in MODES:
         MODE = BOT.st["mode"]
-        LEVELS, FIRST, TP = MODES[MODE]
+        LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP = MODES[MODE]
     if BOT.st.get("pos") in POS_CHOICES:
         POS = Decimal(BOT.st["pos"])
     if STOP_ALL:
