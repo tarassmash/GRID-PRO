@@ -622,6 +622,14 @@ class ShortBot:
             total = sum(float(r.get("closedPnl") or 0) for r in rows)
             self.say(f"{sym}: результат угоди {total:+.4f} USDT (закриттів: {len(rows)})")
 
+    def btc5(self):
+        """BTCUSDT, свечи 5 минут за сутки (для графика рядом с доходом)."""
+        if getattr(self, "_btc", None) is None or time.time() - self._btc_t > 30:
+            rows = self.pub._req("GET", "/v5/market/kline", {"category": "linear", "symbol": "BTCUSDT", "interval": "5", "limit": 288}).get("list", [])
+            self._btc = [[int(r[0]) // 1000, float(r[1]), float(r[2]), float(r[3]), float(r[4])] for r in reversed(rows)]
+            self._btc_t = time.time()
+        return self._btc
+
     def history(self):
         """Закрытые сделки всего счёта за сутки по данным Bybit."""
         if self._hist is None or time.time() - self._hist_t > 20:
@@ -1187,6 +1195,14 @@ function curveSvg(h){const W=600,H=220,L=46,R=8,T=14,B=22,now=h.now,t0=now-86400
  for(let k=0;k<=4;k++){const t=t0+k*21600;g+=`<text x="${X(t)}" y="${H-5}" text-anchor="${k?k===4?"end":"middle":"start"}" fill="#8b93a1" font-size="11">${hh(t)}</text>`}
  const dots=h.curve.length<=60?h.curve.filter(p=>p[0]>=t0).map(p=>`<circle cx="${X(p[0]).toFixed(1)}" cy="${Y(p[1]).toFixed(1)}" r="2" fill="${col}"/>`).join(""):"";
  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${g}<path d="${area}" fill="${col}" fill-opacity=".14"/><path d="${d}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"/>${dots}</svg>`}
+function btcSvg(c,h){const W=600,H=190,L=46,R=8,T=14,B=22,now=h.now,t0=now-86400,cs=c.filter(k=>k[0]>=t0-300);if(!cs.length)return"";
+ let hi=Math.max(...cs.map(k=>k[2])),lo=Math.min(...cs.map(k=>k[3]));if(hi-lo<1)hi=lo+1;const pd=(hi-lo)*.04;hi+=pd;lo-=pd;
+ const X=t=>L+(t-t0)/86400*(W-L-R),Y=v=>T+(hi-v)/(hi-lo)*(H-T-B),bw=Math.max(1.2,(W-L-R)/288*.7);let g="";
+ for(const v of [hi,(hi+lo)/2,lo])g+=`<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="#2c3340" stroke-dasharray="3 4"/><text x="${L-5}" y="${Y(v)+4}" text-anchor="end" fill="#8b93a1" font-size="11">${v.toFixed(0)}</text>`;
+ for(let k=0;k<=4;k++){const t=t0+k*21600;g+=`<text x="${X(t)}" y="${H-5}" text-anchor="${k?k===4?"end":"middle":"start"}" fill="#8b93a1" font-size="11">${hh(t)}</text>`}
+ let b="";cs.forEach(k=>{const x=X(k[0]),up=k[4]>=k[1],col=up?"#4cc38a":"#ff7b86",y1=Y(Math.max(k[1],k[4])),y2=Y(Math.min(k[1],k[4]));
+  b+=`<line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${Y(k[2]).toFixed(1)}" y2="${Y(k[3]).toFixed(1)}" stroke="${col}"/><rect x="${(x-bw/2).toFixed(1)}" y="${y1.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1,y2-y1).toFixed(1)}" fill="${col}"/>`});
+ return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${g}${b}</svg>`}
 function barsSvg(h){const W=600,H=190,L=46,R=8,T=16,B=22,hs=h.hours,mx=Math.max(.5,...hs.map(x=>Math.abs(x.pnl)));
  const hi=Math.max(0,...hs.map(x=>x.pnl),.3),lo=Math.min(0,...hs.map(x=>x.pnl)),Y=v=>T+(hi-v)/(hi-lo)*(H-T-B),bw=(W-L-R)/24;
  let g=`<line x1="${L}" x2="${W-R}" y1="${Y(0)}" y2="${Y(0)}" stroke="#6b7385"/><text x="${L-5}" y="${Y(hi)+4}" text-anchor="end" fill="#8b93a1" font-size="11">${hi.toFixed(1)}</text><text x="${L-5}" y="${Y(0)+4}" text-anchor="end" fill="#8b93a1" font-size="11">0</text>`;
@@ -1196,14 +1212,16 @@ function barsSvg(h){const W=600,H=190,L=46,R=8,T=16,B=22,hs=h.hours,mx=Math.max(
   if(Math.abs(x.pnl)>=.35*mx)g+=`<text x="${x0+(bw-4)/2}" y="${x.pnl>=0?y1-3:y2+11}" text-anchor="middle" fill="#cfd5df" font-size="9.5">${x.pnl>0?"+":""}${x.pnl.toFixed(1)}</text>`;
   if(i%3===0||i===23)g+=`<text x="${x0+(bw-4)/2}" y="${H-5}" text-anchor="middle" fill="#8b93a1" font-size="10">${new Date(x.t*1000).toLocaleTimeString("uk-UA",{hour:"2-digit"})}:00</text>`});
  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${g}</svg>`}
-function showPnl(p,h){p.textContent="";const total=h.plus+h.minus,hr=h.hour;
+async function showPnl(p,h){const bt=await btcCard(h);p.textContent="";const total=h.plus+h.minus,hr=h.hour;
  p.append(card("За останню годину",sign(hr.pnl)+" USDT",tone(hr.pnl),["угод: "+hr.n]));
  p.append(card("За 24 години",sign(total)+" USDT",tone(total),["середнє за годину: "+sign(h.per_hour)+" USDT (за "+h.span_h.toFixed(1)+" год)","угод: "+h.count+", з прибутком: "+h.wins+" · комісії вже враховані"]));
+ if(bt){const cb=el("div",undefined,"card");cb.append(el("div","Біткоїн BTCUSDT, свічки 5 хв, ті самі 24 години","head"));const db=el("div");db.innerHTML=bt;cb.append(db);cb.append(el("div","Час на графіках збігається: нижче крива доходу за той самий період.","why"));p.append(cb)}
  const c1=el("div",undefined,"card");c1.append(el("div","Накопичений дохід за 24 год, USDT","head"));const d1=el("div");d1.innerHTML=curveSvg(h);c1.append(d1);
  c1.append(el("div","Кожен злам лінії вниз — збиткова угода, підйом — прибуткова.","why"));p.append(c1);
  const c2=el("div",undefined,"card");c2.append(el("div","Дохід по годинах, USDT (останній стовпчик — поточна година)","head"));const d2=el("div");d2.innerHTML=barsSvg(h);c2.append(d2);p.append(c2)}
+async function btcCard(h){try{const j=await get("/api/btc");return btcSvg(j.c,h)}catch(e){return""}}
 async function hourLine(){try{const h=await get("/api/history");$("hr").textContent="за годину: "+sign(h.hour.pnl)+" USDT ("+h.hour.n+" угод) · за 24 год: "+sign(h.plus+h.minus)+" · середнє: "+sign(h.per_hour)+"/год";$("hr").className="mut "+tone(h.hour.pnl);
- const m=$("mini");m.hidden=false;m.textContent="";const a=el("div","Дохід за 24 години, USDT: "+sign(h.plus+h.minus),"mut"),d1=el("div"),b=el("div","По годинах, USDT","mut"),d2=el("div");b.style.marginTop="8px";d1.innerHTML=curveSvg(h);d2.innerHTML=barsSvg(h);m.append(a,d1,b,d2)}catch(e){}}
+ const bt=await btcCard(h),m=$("mini");m.hidden=false;m.textContent="";const a=el("div","Дохід за 24 години, USDT: "+sign(h.plus+h.minus),"mut"),d1=el("div"),b=el("div","По годинах, USDT","mut"),d2=el("div"),k=el("div","Біткоїн, 5 хв (той самий час)","mut"),d0=el("div");b.style.marginTop="8px";k.style.margin="0 0 2px";d0.innerHTML=bt;d1.innerHTML=curveSvg(h);d2.innerHTML=barsSvg(h);m.append(...(bt?[k,d0]:[]),a,d1,b,d2)}catch(e){}}
 const pct=v=>String(+(v*100).toFixed(1)).replace(".",",")+"%";
 function showTest(p,j){p.textContent="";const go=el("button",j.running?"Рахую… "+j.progress:"Перерахувати на свіжих цінах (3–8 хв)");
  go.id="go";go.disabled=j.running;go.onclick=async()=>{go.disabled=true;await fetch("/api/backtest",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});more()};p.append(go);
@@ -1295,6 +1313,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"log": BOT.log[:500]})
         if self.path == "/api/backtest":
             return self._send(200, BOT.test)
+        if self.path == "/api/btc":
+            try:
+                return self._send(200, {"c": BOT.btc5()})
+            except Exception as e:
+                return self._send(502, {"error": str(e)[:100]})
         if self.path == "/api/history":
             try:
                 return self._send(200, BOT.history())
