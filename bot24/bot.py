@@ -223,9 +223,10 @@ POS_CHOICES = (25, 50, 100, 200, 500)
 POS = Decimal("50")           # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
 MAX_SLOTS = 20                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
-MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.90"), 20, 4),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку)
-         "fast": (1, Decimal("0.01"), Decimal("0.005"), Decimal("0.97"), 60, 10)}   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
+MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.90"), 20, 4, None, Decimal("0.10")),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку, докупка-триггер, якорь)
+         "fast": (1, Decimal("0.01"), Decimal("0.005"), Decimal("0.97"), 60, 10, Decimal("0.10"), Decimal("0.20"))}   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
+DCA = None                     # триггер-доливка (только быстрый режим): +10% от первой точки входа, тот же объём
 LEVELS = 4                     # Sell-лимиток в сетке
 FIRST = Decimal("0.03")        # первая Sell: на 3% выше цены
 STEP = Decimal("0.003")        # запас 0.3% между стопом/якорем и ценой ликвидации
@@ -393,15 +394,15 @@ class ShortBot:
 
     def set_mode(self, m):
         """Режим выбирается перед запуском (пока бот стоит)."""
-        global MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP
+        global MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR
         with self.lock:
             if self.st["enabled"] or m not in MODES or m == MODE:
                 return
             MODE = m
-            LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP = MODES[m]
+            LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR = MODES[m]
             self.st["mode"] = m
             self.save()
-        self.say("режим: " + ("⚡ швидкий скальпінг (1 заявка +1%, тейк 0.5%, майже весь депозит, до 60 монет)" if m == "fast" else "звичайна сітка"))
+        self.say("режим: " + ("⚡ швидкий скальпінг (1 заявка +1%, тейк 0.5%, докупка тригером +10%, майже весь депозит, до 60 монет)" if m == "fast" else "звичайна сітка"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -594,6 +595,10 @@ class ShortBot:
         self.anchor(sym, sum(qty for _, qty in rows), top)       # якорь раньше сетки: без защиты не продаём
         for price, qty in rows:
             self.order("g", sym, "Sell", qty, SHORT, price)
+        if DCA:                                  # триггер-лимитка на тот же объём: маржу не занимает, пока не сработала
+            dca = q(rows[0][0] * (1 + DCA), self.tick_of(sym), up=True)
+            self.order("d", sym, "Sell", sum(qty for _, qty in rows), SHORT, dca, tif="GTC",
+                       triggerPrice=str(dca), triggerDirection=1, triggerBy="LastPrice")
         slot.update(t=time.time(), low=str(rows[0][0]), anchor=str(top), gap=str(ANCHOR))
         self.say(f"{sym}: Sell-сітка {len(rows)} ордерів + якір {top}, плече {lev:f}x · продажі: "
                  + ", ".join(f"{qty} по {price}" for price, qty in rows))
@@ -742,13 +747,14 @@ class ShortBot:
         sells = [o for o in mine if kind(o) == "ss1g"]
         takes = [o for o in mine if kind(o) == "ss1t"]
         anchors = [o for o in mine if kind(o) == "ss1a"]
+        dcas = [o for o in mine if kind(o) == "ss1d"]
         short, long_ = pos.get(SHORT), pos.get(LONG)
         # настройку якоря поменяли: сетки без позиции переставить; у открытого шорта якорь только отодвигаем —
         # придвинутый мог бы сразу запереть его в замок
         if not long_ and slot.get("anchor") and slot.get("gap") != str(ANCHOR) \
                 and (not short or ANCHOR > Decimal(slot.get("gap") or STEP)):
             old = Decimal(slot["anchor"]) / (1 + Decimal(slot.get("gap") or STEP))
-            self.cancel(sym, anchors if short else sells + anchors)    # без позиции сетка встанет заново целиком
+            self.cancel(sym, anchors if short else sells + anchors + dcas)    # без позиции сетка встанет заново целиком
             slot.update(anchor=str(q(old * (1 + ANCHOR), self.tick_of(sym), up=True)), gap=str(ANCHOR))
             self.save()
             if not short:
@@ -763,7 +769,7 @@ class ShortBot:
                 return self.leg_stop(sym, slot, short or long_, SHORT if short else LONG)
             return self.drop(sym, "замок закрито, місце вільне", cool=LOCK_COOL)
         if short and long_:                          # якорь сработал — замок
-            self.cancel(sym, sells + takes + anchors)
+            self.cancel(sym, sells + takes + anchors + dcas)
             need = Decimal(short["size"]) - Decimal(long_["size"])
             if need > 0:
                 self.order("a", sym, "Buy", need, LONG)
@@ -797,7 +803,7 @@ class ShortBot:
                     or abs(Decimal(anchors[0]["triggerPrice"]) / level - 1) > Decimal("0.001"):
                 self.cancel(sym, anchors)
                 if self.api.price(sym) >= level:        # цена уже выше якоря — запираем сразу
-                    self.cancel(sym, sells + takes)
+                    self.cancel(sym, sells + takes + dcas)
                     self.order("a", sym, "Buy", size, LONG)     # на следующей проверке это замок
                     return self.say(f"{sym}: ціна вже вище якоря, купую лонг {size} по ринку")
                 self.anchor(sym, whole, level)
@@ -812,9 +818,9 @@ class ShortBot:
         if slot.get("had"):
             return self.drop(sym, "позиція закрита (тейк, ліквідація або вручну)", cool=0)
         if sum((worth(o) for o in sells), Decimal(0)) > POS * Decimal("1.02"):
-            return self.cancel(sym, sells + anchors)   # старая большая сетка: переставится меньшей
+            return self.cancel(sym, sells + anchors + dcas)   # старая большая сетка: переставится меньшей
         if not sells:
-            self.cancel(sym, anchors)
+            self.cancel(sym, anchors + dcas)
             try:
                 return self.place_grid(sym, slot)
             except (BybitError, KeyError) as e:
@@ -822,7 +828,7 @@ class ShortBot:
         if time.time() - slot.get("t", 0) > IDLE_SEC:
             return self.drop(sym, "немає угод 15 хв — беру іншу монету")
         if self.api.price(sym) < Decimal(slot["low"]) * (1 - FIRST - FOLLOW):
-            self.cancel(sym, sells + anchors)       # на следующей проверке сетка встанет у новой цены
+            self.cancel(sym, sells + anchors + dcas)       # на следующей проверке сетка встанет у новой цены
             self.say(f"{sym}: ціна пішла вниз, переставляю сітку")
 
     def working(self):
@@ -1142,7 +1148,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
-<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +1%, тейк 0.5%, весь депозит)</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
+<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +1%, тейк 0.5%, докупка +10%, весь депозит)</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
@@ -1373,11 +1379,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global BOT
-    global POS, MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP
+    global POS, MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR
     BOT = ShortBot(Bybit(KEY, SECRET, NETWORK, "linear"))
     if BOT.st.get("mode") in MODES:
         MODE = BOT.st["mode"]
-        LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP = MODES[MODE]
+        LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR = MODES[MODE]
     if BOT.st.get("pos") in POS_CHOICES:
         POS = Decimal(BOT.st["pos"])
     if STOP_ALL:
