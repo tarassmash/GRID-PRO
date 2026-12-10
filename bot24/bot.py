@@ -223,9 +223,10 @@ POS_CHOICES = (25, 50, 100, 200, 500)
 POS = Decimal("50")           # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
 MAX_SLOTS = 20                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
-MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.90"), 20, 4, None, Decimal("0.10")),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку, докупка-триггер, якорь)
-         "fast": (1, Decimal("0.01"), Decimal("0.005"), Decimal("0.97"), 60, 10, Decimal("0.10"), Decimal("0.20"))}   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
+MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.90"), 20, 4, None, Decimal("0.10"), False),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку, докупка-триггер, якорь)
+         "fast": (1, Decimal("0.01"), Decimal("0.005"), Decimal("0.97"), 100, 10, Decimal("0.10"), Decimal("0.20"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
+TRIG = False
 DCA = None                     # триггер-доливка (только быстрый режим): +10% от первой точки входа, тот же объём
 LEVELS = 4                     # Sell-лимиток в сетке
 FIRST = Decimal("0.03")        # первая Sell: на 3% выше цены
@@ -271,7 +272,7 @@ def load_state():
 
 def need_margin(lev):
     """Маржа на монету: Sell-сетка и такой же якорь."""
-    return q(2 * POS * (1 / lev + Decimal("0.0012")), Decimal("0.01"), up=True)
+    return q((1 if TRIG else 2) * POS * (1 / lev + Decimal("0.0012")), Decimal("0.01"), up=True)
 
 
 LOG_KEEP = 1500
@@ -394,15 +395,15 @@ class ShortBot:
 
     def set_mode(self, m):
         """Режим выбирается перед запуском (пока бот стоит)."""
-        global MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR
+        global MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG
         with self.lock:
             if self.st["enabled"] or m not in MODES or m == MODE:
                 return
             MODE = m
-            LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR = MODES[m]
+            LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[m]
             self.st["mode"] = m
             self.save()
-        self.say("режим: " + ("⚡ швидкий скальпінг (1 заявка +1%, тейк 0.5%, докупка тригером +10%, майже весь депозит, до 60 монет)" if m == "fast" else "звичайна сітка"))
+        self.say("режим: " + ("⚡ швидкий скальпінг (1 заявка +1%, тейк 0.5%, докупка тригером +10%, майже весь депозит, до 100 монет, Sell і докупка тригерами)" if m == "fast" else "звичайна сітка"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -594,7 +595,11 @@ class ShortBot:
         top = q(rows[-1][0] * (1 + ANCHOR), self.tick_of(sym), up=True)
         self.anchor(sym, sum(qty for _, qty in rows), top)       # якорь раньше сетки: без защиты не продаём
         for price, qty in rows:
-            self.order("g", sym, "Sell", qty, SHORT, price)
+            if TRIG:                             # Sell тригером: маржа нужна, только когда сработал
+                self.order("g", sym, "Sell", qty, SHORT, price, tif="GTC",
+                           triggerPrice=str(price), triggerDirection=1, triggerBy="LastPrice")
+            else:
+                self.order("g", sym, "Sell", qty, SHORT, price)
         if DCA:                                  # триггер-лимитка на тот же объём: маржу не занимает, пока не сработала
             dca = q(rows[0][0] * (1 + DCA), self.tick_of(sym), up=True)
             self.order("d", sym, "Sell", sum(qty for _, qty in rows), SHORT, dca, tif="GTC",
@@ -1148,7 +1153,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
-<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +1%, тейк 0.5%, докупка +10%, весь депозит)</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
+<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +1%, тейк 0.5%, докупка +10%, весь депозит, до 100 монет тригерами)</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
@@ -1379,11 +1384,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global BOT
-    global POS, MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR
+    global POS, MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG
     BOT = ShortBot(Bybit(KEY, SECRET, NETWORK, "linear"))
     if BOT.st.get("mode") in MODES:
         MODE = BOT.st["mode"]
-        LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR = MODES[MODE]
+        LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[MODE]
     if BOT.st.get("pos") in POS_CHOICES:
         POS = Decimal(BOT.st["pos"])
     if STOP_ALL:
