@@ -242,19 +242,8 @@ STABLES = {"USDC", "FDUSD", "TUSD", "DAI", "USDE", "USDD", "PYUSD", "BUSD", "EUR
 PREFIX = "ss1"                 # ss1g — Sell сетки, ss1t — тейк, ss1a — якорь, ss1b — старый триггер пробоя (снимается)
 LONG, SHORT = 1, 2             # positionIdx в хедж-режиме
 DAY_LOSS = Decimal("0.10")     # просадка счёта 10% от максимума суток (или от старта суток) — снять всё, закрыть всё, до конца суток (UTC) не торговать
-NIGHT_FROM = int(os.environ.get("NIGHT_FROM", "23"))   # ночной режим, часы UTC: 23:00-07:00 UTC = 00:00-08:00 по Мадриду зимой
-NIGHT_TO = int(os.environ.get("NIGHT_TO", "7"))
-
-
 def pct_s(x):
     return f"{float(x) * 100:.0f}%"
-
-
-def night_now():
-    h = time.gmtime().tm_hour
-    return (h >= NIGHT_FROM or h < NIGHT_TO) if NIGHT_FROM > NIGHT_TO else NIGHT_FROM <= h < NIGHT_TO
-REBASE = "2026-12-07"          # рахунок поповнили: один раз узяти нинішній баланс за старт доби
-POLL = 4
 
 
 def q(x, step, up=False):
@@ -806,10 +795,6 @@ class ShortBot:
         return sum(1 for x in self.st["slots"].values() if not x.get("lock")) + len(self.st["trig"])
 
     def fill_slots(self, orders, positions, budget, available):
-        if self.st.get("night") and night_now():
-            self.note = (f"🌙 Нічний режим ({NIGHT_FROM:02d}:00-{NIGHT_TO:02d}:00 UTC): нові сітки не ставлю. "
-                         "Уже відкриті сітки й шорти працюють до свого тейка.")
-            return
         used = sum((Decimal(x["margin"]) for x in self.st["slots"].values()), Decimal(0))
         now, placed = time.time(), 0
         short_of_money = 0
@@ -1097,8 +1082,6 @@ class ShortBot:
                 "locked": bool(self.st.get("locked")),
                 "limit": float(max(Decimal(day), Decimal(self.st.get("day_peak") or day)) * (1 - DAY_LOSS)) if day else None,
                 "day_peak": float(self.st["day_peak"]) if self.st.get("day_peak") else None,
-                "night": bool(self.st.get("night")), "night_now": night_now(),
-                "night_hours": f"{NIGHT_FROM:02d}:00-{NIGHT_TO:02d}:00 UTC",
                 "enabled": self.st["enabled"],
                 "closing": not self.st["enabled"] and bool(self.st["slots"] or self.st["trig"]),
                 "equity": eq, "result": eq - float(start) if eq is not None and start else None,
@@ -1131,7 +1114,6 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
-<button id="nt" style="width:100%;margin-top:10px;padding:12px 8px;font-size:16px;border:1px solid #2c3340;border-radius:12px;background:#232b38;color:#fff;cursor:pointer">🌙 Нічний режим</button>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет по 200 USDT · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
@@ -1140,7 +1122,6 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <p>2. Коли продажі виконуються, відкривається шорт. Тейк на 3% нижче середньої ціни фіксує прибуток.</p>
 <p>3. На 10% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну. Якщо закриєте одну сторону, на другу бот поставить стоп 3% від ціни; замки стоять окремо і не займають 20 робочих місць, але гроші в них зайняті.</p>
 <p>4. Якщо рахунок просів на 10% від свого максимуму за добу (або від старту доби), знімається і закривається все на рахунку, бот вимикається до 00:00 UTC.</p>
-<p>5. 🌙 Нічний режим (кнопка): з 00:00 до 08:00 за Мадридом (зимою) бот не ставить нові сітки, а вже відкриті працюють до свого тейка.</p>
 </details>
 <nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-pnl">Дохід</button><button id="t-hist">Угоди 24 год</button><button id="t-test">Перевірка</button></nav>
 <section id="p-now"></section><section id="p-log" hidden></section><section id="p-pnl" hidden></section><section id="p-hist" hidden></section><section id="p-test" hidden></section>
@@ -1157,7 +1138,6 @@ function show(){const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.e
  b.textContent=S.closing?"ЗАКРИВАЮ…":S.enabled?"■ СТОП і закрити все":"▶ SELL";
  $("eq").textContent=S.equity==null?"—":S.equity.toFixed(2)+" USDT";
  $("res").textContent=[S.result==null?"":"з моменту запуску: "+sign(S.result)+" USDT",S.available==null?"":"вільно: "+S.available.toFixed(2)].filter(Boolean).join(" · ");
- $("nt").textContent=(S.night?"🌙 Нічний режим: УВІМКНЕНО":"🌙 Нічний режим: вимкнено")+" ("+S.night_hours+")"+(S.night&&S.night_now?" · зараз діє":"");$("nt").style.borderColor=S.night?"#4cc38a":"#2c3340";
  $("lim").textContent=S.limit==null?"":"ліміт просадки −10%: максимум доби "+Math.max(S.day_start||0,S.day_peak||0).toFixed(2)+", все закриється на "+S.limit.toFixed(2)+" USDT"+
    (S.equity>S.limit?" (залишилось "+(S.equity-S.limit).toFixed(2)+")":"");
  $("err").textContent=[S.blocked,S.error].filter(Boolean).join(" · ");
@@ -1240,7 +1220,6 @@ async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name)
    for(const t of h.trades)p.append(card(t.symbol+" · "+t.side,sign(t.pnl,3),tone(t.pnl),[when(t.t)+" · кількість "+t.qty,"вхід "+t.entry+" → вихід "+t.exit]))}
  }catch(e){p.textContent="";p.append(el("p","не вдалося завантажити: "+e.message,"err"))}}
 const TABS=["now","log","pnl","hist","test"];for(const name of TABS)$("t-"+name).onclick=()=>{tab=name;for(const n of TABS){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
-$("nt").onclick=async()=>{await fetch("/api/night",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.night})});poll()};
 $("b").onclick=async()=>{$("b").disabled=true;await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.enabled})});poll()};
 $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і знову торгувати? Можна втратити ще 10% і більше."))return;
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});poll()};
@@ -1300,16 +1279,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._auth_ok():
             return self._send(401, {"error": "auth"}, auth=True)
-        if self.path not in ("/api/toggle", "/api/reset", "/api/backtest", "/api/night") or not (self.headers.get("Content-Type") or "").startswith("application/json"):
+        if self.path not in ("/api/toggle", "/api/reset", "/api/backtest") or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self._send(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length") or 0)
         on = json.loads(self.rfile.read(n) or b"{}").get("on") is True
-        if self.path == "/api/night":
-            with BOT.lock:
-                BOT.st["night"] = on
-                BOT.save()
-            BOT.say("🌙 Нічний режим " + ("увімкнено" if on else "вимкнено"))
-            return self._send(200, BOT.status())
         if self.path == "/api/backtest":
             BOT.start_test()
             return self._send(200, BOT.test)
