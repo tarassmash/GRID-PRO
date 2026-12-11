@@ -224,7 +224,7 @@ POS = Decimal("50")           # позиция по одной монете (с�
 MAX_SLOTS = 20                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
 MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.90"), 20, 4, None, Decimal("0.10"), False),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку, докупка-триггер, якорь)
-         "fast": (1, Decimal("0.01"), Decimal("0.005"), Decimal("0.97"), 100, 10, Decimal("0.10"), Decimal("0.20"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
+         "fast": (1, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 100, 10, None, Decimal("0.20"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
 TRIG = False
 DCA = None                     # триггер-доливка (только быстрый режим): +10% от первой точки входа, тот же объём
@@ -403,7 +403,7 @@ class ShortBot:
             LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[m]
             self.st["mode"] = m
             self.save()
-        self.say("режим: " + ("⚡ швидкий скальпінг (1 заявка +1%, тейк 0.5%, докупка тригером +10%, майже весь депозит, до 100 монет, Sell і докупка тригерами)" if m == "fast" else "звичайна сітка"))
+        self.say("режим: " + ("⚡ швидкий скальпінг (1 заявка +3%, тейк 1.5%, без докупки, майже весь депозит, до 100 монет)" if m == "fast" else "звичайна сітка"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -1153,7 +1153,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
-<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +1%, тейк 0.5%, докупка +10%, весь депозит, до 100 монет, якір теж тригером без резерву)</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
+<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +3%, тейк 1.5%, без докупки, весь депозит, до 100 монет)</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
