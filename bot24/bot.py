@@ -238,6 +238,10 @@ FOLLOW = Decimal("0.006")      # цена ушла вниз ещё на 0.6% о�
 IDLE_SEC = 15 * 60
 COOLDOWN = 15 * 60
 LOCK_COOL = 3600               # пауза на монету после закрытого замка
+EXIT_DROP = Decimal("0.015")   # быстрый режим: выход из замка, если цена на 1.5%+ ниже максимума за час и ниже, чем 3 минуты назад…
+EXIT_CVD = Decimal("-0.15")    # …и CVD за 3 минуты отрицательный (продавцы по рынку преобладают на 15%+)…
+EXIT_OI = Decimal("-0.003")    # …и открытый интерес за 15 минут упал на 0.3%+
+TRAIL = Decimal("0.012")       # трейлинг-стоп на шорте: 1.2% от цены
 LEG_STOP = Decimal("0.05")     # человек закрыл одну сторону замка — стоп на оставшуюся: 5% от цены
 TRIG_TRAIL = Decimal("0.01")   # трейлинг 1% для лонга, оставшегося без шорта
 TRIG_BATCH = 12                # сколько монет обрабатывать за одну проверку, чтобы не задерживать якоря и тейки
@@ -719,6 +723,51 @@ class ShortBot:
                                                 "tpslMode": "Full", "trailingStop": str(dist)}, ("34040",))
         self.say(f"{sym}: лонг {pos['size']}, трейлінг {dist}")
 
+    def lock_exit(self, sym, slot, short, long_):
+        """Быстрый режим: когда падение подтверждено ценой, CVD и открытым интересом — закрыть лонг-ногу замка
+        и оставить шорт с трейлинг-стопом, чтобы взять остаток падения."""
+        now = time.time()
+        xt = self.__dict__.setdefault("_xt", {})
+        if now - xt.get(sym, 0) < 20:
+            return
+        xt[sym] = now
+        try:
+            ks = self.klines(sym, 60)                         # новые свечи первыми
+            if len(ks) < 10:
+                return
+            peak = max(Decimal(k[2]) for k in ks)
+            price = Decimal(ks[0][4])
+            if not (price <= peak * (1 - EXIT_DROP) and price < Decimal(ks[3][4])):
+                return
+            tr = self.pub._req("GET", "/v5/market/recent-trade", {"category": "linear", "symbol": sym, "limit": 1000}).get("list", [])
+            cut = (now - 180) * 1000
+            buy = sum(Decimal(t["size"]) for t in tr if t.get("side") == "Buy" and float(t["time"]) >= cut)
+            sell = sum(Decimal(t["size"]) for t in tr if t.get("side") == "Sell" and float(t["time"]) >= cut)
+            if len([t for t in tr if float(t["time"]) >= cut]) < 50 or buy + sell == 0:
+                return
+            cvd = (buy - sell) / (buy + sell)
+            if cvd > EXIT_CVD:
+                return
+            oi = self.pub._req("GET", "/v5/market/open-interest", {"category": "linear", "symbol": sym, "intervalTime": "5min", "limit": 4}).get("list", [])
+            if len(oi) < 4 or Decimal(oi[3]["openInterest"]) == 0:
+                return
+            doi = Decimal(oi[0]["openInterest"]) / Decimal(oi[3]["openInterest"]) - 1
+            if doi > EXIT_OI:
+                return
+        except (BybitError, KeyError, ValueError, ArithmeticError):
+            return
+        tick = self.tick_of(sym)
+        self.order("x", sym, "Sell", Decimal(long_["size"]), LONG, reduce_only=True)      # лонг-нога закрывается по рынку
+        self.say(f"{sym}: падіння підтверджено (ціна {price}, макс {peak}, CVD {cvd:+.2f}, OI {doi*100:+.2f}%): закриваю лонг {long_['size']}")
+        try:
+            self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": SHORT, "tpslMode": "Full",
+                                                    "trailingStop": str(q(price * TRAIL, tick, up=True))}, ("34040",))
+            self.say(f"{sym}: на шорт {short['size']} поставлено трейлінг {TRAIL * 100:.1f}%, беру падіння")
+        except BybitError as e:
+            self.say(f"{sym}: трейлінг не виставлено: {e}")
+        slot["exit"] = True
+        self.save()
+
     def leg_stop(self, sym, slot, pos, idx):
         """От замка осталась одна сторона: один раз поставить на неё стоп. Чужой/передвинутый стоп не трогаем."""
         if slot.get("leg") or time.time() - slot.get("leg_try", 0) < 30:
@@ -769,6 +818,8 @@ class ShortBot:
             if short and long_:
                 if slot.pop("leg", None):            # вторую сторону открыли снова — потом стоп поставим заново
                     self.save()
+                if MODE == "fast" and not slot.get("exit"):
+                    self.lock_exit(sym, slot, short, long_)
                 return
             if short or long_:
                 return self.leg_stop(sym, slot, short or long_, SHORT if short else LONG)
