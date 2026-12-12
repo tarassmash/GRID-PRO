@@ -251,6 +251,7 @@ MIN_TURNOVER = 3e6             # оборот за сутки, USDT
 FAST_TURNOVER = 1e6            # быстрый режим: оборот за сутки не меньше 1 млн USDT
 FAST_DOWN = -1.0               # …за сутки минус не менее 1%
 FAST_RANGE = 6.0               # …суточный размах (макс/мин) не меньше 6%: 1.5% берётся легко
+EXPO_X = Decimal("5")          # быстрый режим без резерва маржи: все возможные позиции (монет × POS) не больше 5× рейтинга счёта
 PUMP_SKIP = 1.5                # в шорт не брать монету, выросшую за 30 минут больше чем на столько %
 CRYPTO_TYPES = {"", "innovation", "adventure"}   # без акций, металлов, нефти, форекса
 STABLES = {"USDC", "FDUSD", "TUSD", "DAI", "USDE", "USDD", "PYUSD", "BUSD", "EUR", "USDR", "USD1", "RLUSD", "XAUT", "PAXG"}
@@ -956,6 +957,10 @@ class ShortBot:
             try:
                 lev = Decimal(self.instruments()[sym]["leverageFilter"]["maxLeverage"])
                 margin = need_margin(lev)
+                if TRIG and POS * (len(self.st["slots"]) + len(self.st["trig"]) + 1) > budget / USE * EXPO_X:
+                    self.note = (f"Ліміт експозиції: {len(self.st['slots'])} монет × {POS} USDT вже на межі "
+                                 f"{EXPO_X}× від рахунку ({budget / USE:.2f} USDT). Нові монети не беру.")
+                    return
                 if (not TRIG and used + margin > budget) or margin > available * Decimal("0.98"):
                     short_of_money += 1
                     self.note = (f"На частину монет не вистачає грошей: зайнято під маржу {used:.2f} з {budget:.2f} USDT "
