@@ -220,6 +220,7 @@ class Bybit:
 # ---------- настройки стратегии ----------
 USE = Decimal("0.90")          # доля депозита в работе…
 POS_CHOICES = (5, 10, 25, 50, 100, 200, 500)
+FIRST_CHOICES = (1, 2, 3)       # на сколько процентов выше цены стоит первая Sell (выбирается перед запуском)
 POS = Decimal("50")           # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
 MAX_SLOTS = 20                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
@@ -400,6 +401,17 @@ class ShortBot:
             self.save()
         self.say(f"позиція на монету: {v} USDT")
 
+    def set_first(self, v):
+        """Первая Sell: 1, 2 или 3% над ценой; выбирается перед запуском (пока бот стоит)."""
+        global FIRST
+        with self.lock:
+            if self.st["enabled"] or v not in FIRST_CHOICES or Decimal(v) / 100 == FIRST:
+                return
+            FIRST = Decimal(v) / 100
+            self.st["first"] = v
+            self.save()
+        self.say(f"перша заявка на продаж: +{v}%")
+
     def set_mode(self, m):
         """Режим выбирается перед запуском (пока бот стоит)."""
         global MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG
@@ -408,6 +420,8 @@ class ShortBot:
                 return
             MODE = m
             LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[m]
+            if self.st.get("first") in FIRST_CHOICES:
+                FIRST = Decimal(self.st["first"]) / 100
             self.st["mode"] = m
             self.save()
         self.say("режим: " + ("⚡ швидкий скальпінг (1 заявка +3%, тейк 1.5%, без докупки, майже весь депозит, до 500 монет у тренді вниз)" if m == "fast" else "звичайна сітка"))
@@ -1195,7 +1209,7 @@ class ShortBot:
                 "available": self.view.get("available"), "day_start": float(day) if day else None,
                 "locked": bool(self.st.get("locked")),
                 "limit": float(Decimal(day) * (1 - DAY_LOSS)) if day else None,
-                "enabled": self.st["enabled"], "slots": MAX_SLOTS, "mode": MODE, "pos": int(POS), "pos_choices": list(POS_CHOICES),
+                "enabled": self.st["enabled"], "slots": MAX_SLOTS, "mode": MODE, "first": int(FIRST * 100), "pos": int(POS), "pos_choices": list(POS_CHOICES),
                 "closing": not self.st["enabled"] and bool(self.st["slots"] or self.st["trig"]),
                 "equity": eq, "result": eq - float(start) if eq is not None and start else None,
                 "positions": self.view["positions"], "armed": self.view["armed"],
@@ -1227,7 +1241,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
 <button id="b" disabled>…</button>
-<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +3%, тейк 1.5%, без докупки, весь депозит, до 500 монет у тренді вниз)</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
+<div id="pw" style="margin:6px 0"><label class="mut">Режим: <select id="mode" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="grid">Сітка (4 заявки +3%, тейк 3%)</option><option value="fast">⚡ Швидкий скальпінг (1 заявка +3%, тейк 1.5%, без докупки, весь депозит, до 500 монет у тренді вниз)</option></select></label><br><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
@@ -1247,7 +1261,8 @@ const when=t=>new Date(t*1000).toLocaleString("uk-UA",{day:"2-digit",month:"2-di
 function card(left,right,rcls,lines,why){const c=el("div",undefined,"card"),h=el("div",undefined,"head");
  h.append(el("b",left));if(right)h.append(el("span",right,rcls));c.append(h);
  for(const t of lines||[])c.append(el("div",t));if(why)c.append(el("div",why,"why"));return c}
-function posUi(){const m=$("mode");m.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!m.dataset.touched)m.value=S.mode;
+function posUi(){const f=$("first");f.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!f.dataset.touched)f.value=S.first;
+ const m=$("mode");m.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!m.dataset.touched)m.value=S.mode;
  const sel=$("pos");if(!sel.options.length){S.pos_choices.forEach(v=>sel.append(new Option(v,v)));sel.dataset.touched=""}
  sel.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!sel.dataset.touched)sel.value=S.pos}
 function show(){posUi();const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.enabled?"on":"";
@@ -1369,9 +1384,10 @@ async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name)
    for(const t of h.trades)p.append(card(t.symbol+" · "+t.side,sign(t.pnl,3),tone(t.pnl),[when(t.t)+" · кількість "+t.qty,"вхід "+t.entry+" → вихід "+t.exit]))}
  }catch(e){p.textContent="";p.append(el("p","не вдалося завантажити: "+e.message,"err"))}}
 const TABS=["now","log","pnl","hist","test"];for(const name of TABS)$("t-"+name).onclick=()=>{tab=name;for(const n of TABS){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
-$("b").onclick=async()=>{$("b").disabled=true;await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.enabled,pos:+$("pos").value,mode:$("mode").value})});poll()};
+$("b").onclick=async()=>{$("b").disabled=true;await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.enabled,pos:+$("pos").value,mode:$("mode").value,first:+$("first").value})});poll()};
 $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і знову торгувати? Можна втратити ще 50% і більше."))return;
- await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value})});poll()};
+ await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value})});poll()};
+$("first").onchange=()=>{$("first").dataset.touched="1"};
 $("mode").onchange=()=>{$("mode").dataset.touched="1"};
 $("pos").onchange=()=>{$("pos").dataset.touched="1"};
 poll();hourLine();setInterval(hourLine,30000);setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
@@ -1442,6 +1458,8 @@ class Handler(BaseHTTPRequestHandler):
         on = body.get("on") is True
         if body.get("mode") in MODES and (on or self.path == "/api/reset"):
             BOT.set_mode(body["mode"])
+        if body.get("first") in FIRST_CHOICES and (on or self.path == "/api/reset"):
+            BOT.set_first(body["first"])
         if isinstance(body.get("pos"), int) and (on or self.path == "/api/reset"):
             BOT.set_pos(body["pos"])
         if self.path == "/api/backtest":
@@ -1463,6 +1481,8 @@ def main():
     if BOT.st.get("mode") in MODES:
         MODE = BOT.st["mode"]
         LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[MODE]
+    if BOT.st.get("first") in FIRST_CHOICES:
+        FIRST = Decimal(BOT.st["first"]) / 100
     if BOT.st.get("pos") in POS_CHOICES:
         POS = Decimal(BOT.st["pos"])
     if STOP_ALL:
