@@ -220,12 +220,13 @@ class Bybit:
 # ---------- настройки стратегии ----------
 USE = Decimal("0.90")          # доля депозита в работе…
 POS_CHOICES = (5, 10, 25, 50, 100, 200, 500)
-TP_CHOICES = ("0.5", "1", "1.5", "3")   # тейк, % ниже средней цены шорта (выбирается перед запуском)
-FIRST_CHOICES = (1, 2, 3)       # на сколько процентов выше цены стоит первая Sell (выбирается перед запуском)
+TP_CHOICES = ("0.3", "0.5", "1", "1.5", "3")   # тейк, % ниже средней цены шорта (выбирается перед запуском)
+FIRST_CHOICES = (0.5, 1, 2, 3)       # на сколько процентов выше цены стоит первая Sell (выбирается перед запуском)
 POS = Decimal("50")           # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
 MAX_SLOTS = 20                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
 MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.90"), 20, 4, None, Decimal("0.10"), False),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку, докупка-триггер, якорь)
+         "ultra": (1, Decimal("0.005"), Decimal("0.003"), Decimal("0.90"), 20, 4, None, Decimal("0.015"), False),   # ультра-быстрые тейки: одна Post-Only Sell +0.5%, тейк 0.3%, якорь +1.5%
          "fast": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 200, 10, None, Decimal("0.03"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
 FAST_OFFS = (Decimal("0"), Decimal("0.03"), Decimal("0.12"))   # быстрый режим: Sell на F, F+3%, F+12% — третья высоко, чтобы сильно улучшать среднюю
@@ -249,6 +250,10 @@ LEG_STOP = Decimal("0.05")     # человек закрыл одну сторо
 TRIG_TRAIL = Decimal("0.01")   # трейлинг 1% для лонга, оставшегося без шорта
 TRIG_BATCH = 12                # сколько монет обрабатывать за одну проверку, чтобы не задерживать якоря и тейки
 MIN_TURNOVER = 3e6             # оборот за сутки, USDT
+ULTRA_TURNOVER = 3e6          # ультра-режим: только ликвидные монеты
+ULTRA_RANGE = 4.0              # …суточный размах не меньше 4% (тейк 0.3% берётся сразу)
+PUMP_IMPULSE = 1.0             # защита от пампа: цена за последние 5 минут выросла от минимума на 1%+ — сетку снимаем
+PUMP_COOL = 600                # …и монету не берём 10 минут
 FAST_TURNOVER = 1e6            # быстрый режим: оборот за сутки не меньше 1 млн USDT
 FAST_DOWN = -1.0               # …за сутки минус не менее 1%
 FAST_RANGE = 6.0               # …суточный размах (макс/мин) не меньше 6%: 1.5% берётся легко
@@ -419,9 +424,9 @@ class ShortBot:
         """Первая Sell: 1, 2 или 3% над ценой; выбирается перед запуском (пока бот стоит)."""
         global FIRST
         with self.lock:
-            if self.st["enabled"] or v not in FIRST_CHOICES or Decimal(v) / 100 == FIRST:
+            if self.st["enabled"] or v not in FIRST_CHOICES or Decimal(str(v)) / 100 == FIRST:
                 return
-            FIRST = Decimal(v) / 100
+            FIRST = Decimal(str(v)) / 100
             self.st["first"] = v
             self.save()
         self.say(f"перша заявка на продаж: +{v}%")
@@ -434,12 +439,11 @@ class ShortBot:
                 return
             MODE = m
             LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[m]
-            if self.st.get("first") in FIRST_CHOICES:
-                FIRST = Decimal(self.st["first"]) / 100
+            self.st.pop("first", None)           # у каждого режима свои значения по умолчанию
             self.st.pop("tp", None)              # у каждого режима свой тейк по умолчанию
             self.st["mode"] = m
             self.save()
-        self.say("режим: " + ("⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка"))
+        self.say("режим: " + ("⚡⚡ ультра-тейки (1 заявка +0.5%, тейк 0.3%, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -577,12 +581,12 @@ class ShortBot:
         """Для шорта: самые подвижные за 30 минут, кроме тех, что сейчас пампят."""
         if time.time() - self._scan_t < 60:
             return self._scan
-        if MODE == "fast":                       # скальпинг: монеты в нисходящем тренде с запасом волатильности, одним запросом тикеров
+        if MODE in ("fast", "ultra"):            # скальпинг: монеты в нисходящем тренде с запасом волатильности, одним запросом тикеров
             inst = self.instruments()
             rows = []
             for t in self.pub._req("GET", "/v5/market/tickers", {"category": "linear"}).get("list", []):
                 try:
-                    if t["symbol"] not in inst or float(t.get("turnover24h") or 0) < FAST_TURNOVER:
+                    if t["symbol"] not in inst or float(t.get("turnover24h") or 0) < (ULTRA_TURNOVER if MODE == "ultra" else FAST_TURNOVER):
                         continue
                     last, hi, lo = float(t["lastPrice"]), float(t["highPrice24h"]), float(t["lowPrice24h"])
                     chg, prev1h = float(t["price24hPcnt"]) * 100, float(t.get("prevPrice1h") or 0)
@@ -590,7 +594,11 @@ class ShortBot:
                         continue
                     rng = (hi / lo - 1) * 100
                     # тренд вниз: за сутки минус и за час не растёт; запас хода: суточный размах хватает на 1.5% с запасом
-                    if chg <= FAST_DOWN and last <= prev1h * 1.002 and rng >= FAST_RANGE:
+                    if MODE == "ultra":      # защита от пампа на входе: не берём растущие и «горячие» монеты
+                        ok = chg <= 0 and last <= prev1h and rng >= ULTRA_RANGE
+                    else:
+                        ok = chg <= FAST_DOWN and last <= prev1h * 1.002 and rng >= FAST_RANGE
+                    if ok:
                         rows.append((rng, t["symbol"]))
                 except (KeyError, ValueError):
                     continue
@@ -871,7 +879,7 @@ class ShortBot:
             if short and long_:
                 if slot.pop("leg", None):            # вторую сторону открыли снова — потом стоп поставим заново
                     self.save()
-                if MODE == "fast" and not slot.get("exit"):
+                if MODE in ("fast", "ultra") and not slot.get("exit"):
                     self.lock_exit(sym, slot, short, long_)
                 return
             if short or long_:
@@ -928,6 +936,18 @@ class ShortBot:
             return self.drop(sym, "позиція закрита (тейк, ліквідація або вручну)", cool=0)
         if sum((worth(o) for o in sells), Decimal(0)) > POS * Decimal("1.02"):
             return self.cancel(sym, sells + anchors + dcas)   # старая большая сетка: переставится меньшей
+        if MODE == "ultra" and not short and not long_ and sells:        # защита от пампа: резкий рост цены — снимаем заявки, монету пропускаем
+            pg = self.__dict__.setdefault("_pg", {})
+            if time.time() - pg.get(sym, 0) >= 10:
+                pg[sym] = time.time()
+                try:
+                    ks = self.klines(sym, 5)
+                    lo = min(Decimal(k[3]) for k in ks)
+                    if len(ks) >= 3 and (Decimal(ks[0][4]) / lo - 1) * 100 >= Decimal(str(PUMP_IMPULSE)):
+                        self.cancel(sym, sells + anchors + dcas)
+                        return self.drop(sym, f"захист від пампу: +{(Decimal(ks[0][4]) / lo - 1) * 100:.1f}% за 5 хв, заявки зняті", cool=PUMP_COOL)
+                except (BybitError, ArithmeticError, ValueError, KeyError):
+                    pass
         if TRIG and getattr(self, "expo_full", False) and not short and not long_:
             return self.cancel(sym, sells + anchors + dcas)        # ліміт позицій: нові входи зупинено
         if not sells:
@@ -1244,7 +1264,7 @@ class ShortBot:
                 "available": self.view.get("available"), "day_start": float(day) if day else None,
                 "locked": bool(self.st.get("locked")),
                 "limit": float(Decimal(day) * (1 - DAY_LOSS)) if day else None,
-                "enabled": self.st["enabled"], "slots": MAX_SLOTS, "mode": MODE, "first": int(FIRST * 100), "tp": float(TP * 100), "pos": int(POS), "pos_choices": list(POS_CHOICES),
+                "enabled": self.st["enabled"], "slots": MAX_SLOTS, "mode": MODE, "first": float(FIRST * 100), "tp": float(TP * 100), "pos": int(POS), "pos_choices": list(POS_CHOICES),
                 "closing": not self.st["enabled"] and bool(self.st["slots"] or self.st["trig"]),
                 "equity": eq, "result": eq - float(start) if eq is not None and start else None,
                 "positions": self.view["positions"], "armed": self.view["armed"],
@@ -1275,9 +1295,9 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 #go{width:100%;padding:13px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer}#go:disabled{opacity:.5}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
-<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="grid">Сітка</option><option value="fast">⚡ Скальпінг</option></select></div>
+<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="grid">Сітка</option><option value="fast">⚡ Скальпінг</option><option value="ultra">⚡⚡ Ультра-тейки</option></select></div>
 <button id="b" disabled>…</button>
-<div id="pw" style="margin:6px 0"><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Тейк (нижче середньої): <select id="tp" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.5">0.5%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="3">3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
+<div id="pw" style="margin:6px 0"><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.5">+0.5%</option><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Тейк (нижче середньої): <select id="tp" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.3">0.3%</option><option value="0.5">0.5%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="3">3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
@@ -1298,7 +1318,7 @@ function card(left,right,rcls,lines,why){const c=el("div",undefined,"card"),h=el
  h.append(el("b",left));if(right)h.append(el("span",right,rcls));c.append(h);
  for(const t of lines||[])c.append(el("div",t));if(why)c.append(el("div",why,"why"));return c}
 function posUi(){const tp=$("tp");tp.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!tp.dataset.touched)tp.value=String(S.tp);
- const f=$("first");f.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!f.dataset.touched)f.value=S.first;
+ const f=$("first");f.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!f.dataset.touched)f.value=String(S.first);
  const m=$("mode");m.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!m.dataset.touched)m.value=S.mode;
  const sel=$("pos");if(!sel.options.length){S.pos_choices.forEach(v=>sel.append(new Option(v,v)));sel.dataset.touched=""}
  sel.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!sel.dataset.touched)sel.value=S.pos}
@@ -1426,7 +1446,8 @@ $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і 
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("tp").onchange=()=>{$("tp").dataset.touched="1"};
 $("first").onchange=()=>{$("first").dataset.touched="1"};
-$("mode").onchange=()=>{$("mode").dataset.touched="1"};
+$("mode").onchange=()=>{$("mode").dataset.touched="1";const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"]}[$("mode").value];
+ $("first").value=d[0];$("tp").value=d[1];$("first").dataset.touched="1";$("tp").dataset.touched="1"};
 $("pos").onchange=()=>{$("pos").dataset.touched="1"};
 poll();hourLine();setInterval(hourLine,30000);setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
 </script></body></html>"""
@@ -1522,7 +1543,7 @@ def main():
         MODE = BOT.st["mode"]
         LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[MODE]
     if BOT.st.get("first") in FIRST_CHOICES:
-        FIRST = Decimal(BOT.st["first"]) / 100
+        FIRST = Decimal(str(BOT.st["first"])) / 100
     if BOT.st.get("tp") in TP_CHOICES:
         TP = Decimal(BOT.st["tp"]) / 100
     if BOT.st.get("pos") in POS_CHOICES:
