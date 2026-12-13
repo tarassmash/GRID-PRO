@@ -245,6 +245,7 @@ LOCK_COOL = 3600               # пауза на монету после зак�
 EXIT_DROP = Decimal("0.015")   # быстрый режим: выход из замка, если цена на 1.5%+ ниже максимума за час и ниже, чем 3 минуты назад…
 EXIT_CVD = Decimal("-0.15")    # …и CVD за 3 минуты отрицательный (продавцы по рынку преобладают на 15%+)…
 EXIT_OI = Decimal("-0.003")    # …и открытый интерес за 15 минут упал на 0.3%+
+PUMP_TRAIL = Decimal("0.010")   # ультра: трейлинг на лонг-ноге замка — тянется за пампом вверх, закрывается на развороте (1% от макс.)
 TRAIL = Decimal("0.012")       # трейлинг-стоп на шорте: 1.2% от цены
 LEG_STOP = Decimal("0.05")     # человек закрыл одну сторону замка — стоп на оставшуюся: 5% от цены
 TRIG_TRAIL = Decimal("0.01")   # трейлинг 1% для лонга, оставшегося без шорта
@@ -879,9 +880,30 @@ class ShortBot:
             if short and long_:
                 if slot.pop("leg", None):            # вторую сторону открыли снова — потом стоп поставим заново
                     self.save()
+                if MODE == "ultra" and not slot.get("lt") and time.time() - slot.get("lt_try", 0) > 30:
+                    slot["lt_try"] = time.time()                 # лонг-нога замка едет вверх за пампом на трейлинге
+                    try:
+                        price, tick = self.api.price(sym), self.tick_of(sym)
+                        self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": LONG, "tpslMode": "Full",
+                                                                "trailingStop": str(q(price * PUMP_TRAIL, tick, up=True))}, ("34040",))
+                        slot["lt"] = True
+                        self.save()
+                        self.say(f"{sym}: на лонг {long_['size']} поставлено трейлінг {PUMP_TRAIL * 100:.1f}%, беру рух пампу")
+                    except BybitError as e:
+                        self.say(f"{sym}: трейлінг на лонг не виставлено: {e}")
                 if MODE in ("fast", "ultra") and not slot.get("exit"):
                     self.lock_exit(sym, slot, short, long_)
                 return
+            if short and not long_ and MODE == "ultra" and slot.get("lt") and not slot.get("exit"):
+                slot["exit"] = True                              # лонг закрылся на развороте пампа — шорт едет вниз на трейлинге
+                try:
+                    price, tick = self.api.price(sym), self.tick_of(sym)
+                    self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": SHORT, "tpslMode": "Full",
+                                                            "trailingStop": str(q(price * TRAIL, tick, up=True))}, ("34040",))
+                    self.say(f"{sym}: лонг закрито на розвороті, на шорт {short['size']} трейлінг {TRAIL * 100:.1f}%, беру падіння")
+                except BybitError as e:
+                    self.say(f"{sym}: трейлінг на шорт не виставлено: {e}")
+                self.save()
             if short or long_:
                 return self.leg_stop(sym, slot, short or long_, SHORT if short else LONG)
             return self.drop(sym, "замок закрито, місце вільне", cool=LOCK_COOL)
