@@ -258,6 +258,7 @@ PUMP_COOL = 600                # …и монету не берём 10 мину�
 FAST_TURNOVER = 1e6            # быстрый режим: оборот за сутки не меньше 1 млн USDT
 FAST_DOWN = -1.0               # …за сутки минус не менее 1%
 FAST_RANGE = 6.0               # …суточный размах (макс/мин) не меньше 6%: 1.5% берётся легко
+MAX_OPEN = 20                 # не больше 20 монет с открытым шортом одновременно (режимы с тригерами)
 EXPO_X = Decimal("5")          # быстрый режим: заявки-тригеры ставятся на все монеты, но сумма ОТКРЫТЫХ шортов не больше 5× счёта
 PUMP_SKIP = 1.5                # в шорт не брать монету, выросшую за 30 минут больше чем на столько %
 CRYPTO_TYPES = {"", "innovation", "adventure"}   # без акций, металлов, нефти, форекса
@@ -1055,8 +1056,11 @@ class ShortBot:
         opened = sum((Decimal(x[SHORT]["size"]) * Decimal(x[SHORT].get("avgPrice") or 0) for x in positions.values() if SHORT in x), Decimal(0))
         cap = equity * EXPO_X
         full = getattr(self, "expo_full", False)
-        self.expo_full = opened >= cap if not full else opened >= cap * Decimal("0.9")
-        if self.expo_full:
+        n = sum(1 for x in positions.values() if SHORT in x)
+        self.expo_full = (opened >= cap if not full else opened >= cap * Decimal("0.9")) or n >= MAX_OPEN
+        if n >= MAX_OPEN:
+            self.note = f"Відкрито {n} з {MAX_OPEN} позицій: нові входи зупинено, заявки без позиції зняті."
+        elif self.expo_full:
             self.note = (f"Ліміт позицій: відкрито шортів на {opened:.0f} USDT з {cap:.0f} ({EXPO_X}× рахунку). "
                          f"Нові входи зупинено, заявки без позиції зняті.")
 
