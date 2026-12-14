@@ -226,7 +226,7 @@ POS = Decimal("50")           # позиция по одной монете (с�
 MAX_SLOTS = 20                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
 MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.97"), 100, 10, None, Decimal("0.10"), True),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку, докупка-триггер, якорь)
-         "ultra": (1, Decimal("0.005"), Decimal("0.003"), Decimal("0.90"), 20, 4, None, Decimal("0.065"), False),   # ультра-быстрые тейки: одна Post-Only Sell +0.5%, тейк 0.3%, якорь +1.5%
+         "ultra": (1, Decimal("0.005"), Decimal("0.003"), Decimal("0.97"), 200, 10, None, Decimal("0.065"), True),   # ультра-быстрые тейки: одна Post-Only Sell +0.5%, тейк 0.3%, якорь +1.5%
          "fast": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 200, 10, None, Decimal("0.08"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
 FAST_OFFS = (Decimal("0"), Decimal("0.03"), Decimal("0.12"))   # быстрый режим: Sell на F, F+3%, F+12% — третья высоко, чтобы сильно улучшать среднюю
@@ -251,13 +251,14 @@ LEG_STOP = Decimal("0.05")     # человек закрыл одну сторо
 TRIG_TRAIL = Decimal("0.01")   # трейлинг 1% для лонга, оставшегося без шорта
 TRIG_BATCH = 12                # сколько монет обрабатывать за одну проверку, чтобы не задерживать якоря и тейки
 MIN_TURNOVER = 3e6             # оборот за сутки, USDT
-ULTRA_TURNOVER = 3e6          # ультра-режим: только ликвидные монеты
+ULTRA_TURNOVER = 1e6          # ультра-режим: только ликвидные монеты
 ULTRA_RANGE = 4.0              # …суточный размах не меньше 4% (тейк 0.3% берётся сразу)
 PUMP_IMPULSE = 1.0             # защита от пампа: цена за последние 5 минут выросла от минимума на 1%+ — сетку снимаем
 PUMP_COOL = 600                # …и монету не берём 10 минут
 FAST_TURNOVER = 1e6            # быстрый режим: оборот за сутки не меньше 1 млн USDT
 FAST_DOWN = -1.0               # …за сутки минус не менее 1%
 FAST_RANGE = 6.0               # …суточный размах (макс/мин) не меньше 6%: 1.5% берётся легко
+MAX_OPEN_BY = {"grid": 20, "fast": 20, "ultra": 50}   # сколько монет с открытым шортом максимум, по режимам
 MAX_OPEN = 20                 # не больше 20 монет с открытым шортом одновременно (режимы с тригерами)
 EXPO_X = Decimal("5")          # быстрый режим: заявки-тригеры ставятся на все монеты, но сумма ОТКРЫТЫХ шортов не больше 5× счёта
 PUMP_SKIP = 1.5                # в шорт не брать монету, выросшую за 30 минут больше чем на столько %
@@ -445,7 +446,7 @@ class ShortBot:
             self.st.pop("tp", None)              # у каждого режима свой тейк по умолчанию
             self.st["mode"] = m
             self.save()
-        self.say("режим: " + ("⚡⚡ ультра-тейки (1 заявка +0.5%, тейк 0.3%, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
+        self.say("режим: " + ("⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -639,6 +640,9 @@ class ShortBot:
             off = FAST_OFFS[n] if MODE == "fast" and n < len(FAST_OFFS) else GRID * (2 ** n - 1)
             price = q(ask * (1 + FIRST + off), tick, up=True)
             qty = q(POS / LEVELS / price, step)
+            floor = max(Decimal(lot.get("minOrderQty") or "0"), q(Decimal(lot.get("minNotionalValue") or "5") / price, step, up=True))
+            if qty < floor and floor <= qty * Decimal("1.25") + step:     # чуть не дотянули до минимума биржи: берём минимальный лот (до +25%)
+                qty = floor
             if qty < Decimal(lot.get("minOrderQty") or "0") or qty * price < Decimal(lot.get("minNotionalValue") or "5"):
                 return None
             rows.append((price, qty))
@@ -1056,10 +1060,10 @@ class ShortBot:
         opened = sum((Decimal(x[SHORT]["size"]) * Decimal(x[SHORT].get("avgPrice") or 0) for x in positions.values() if SHORT in x), Decimal(0))
         cap = equity * EXPO_X
         full = getattr(self, "expo_full", False)
-        n = sum(1 for x in positions.values() if SHORT in x)
-        self.expo_full = (opened >= cap if not full else opened >= cap * Decimal("0.9")) or n >= MAX_OPEN
-        if n >= MAX_OPEN:
-            self.note = f"Відкрито {n} з {MAX_OPEN} позицій: нові входи зупинено, заявки без позиції зняті."
+        n, mx = sum(1 for x in positions.values() if SHORT in x), MAX_OPEN_BY.get(MODE, MAX_OPEN)
+        self.expo_full = (opened >= cap if not full else opened >= cap * Decimal("0.9")) or n >= mx
+        if n >= mx:
+            self.note = f"Відкрито {n} з {mx} позицій: нові входи зупинено, заявки без позиції зняті."
         elif self.expo_full:
             self.note = (f"Ліміт позицій: відкрито шортів на {opened:.0f} USDT з {cap:.0f} ({EXPO_X}× рахунку). "
                          f"Нові входи зупинено, заявки без позиції зняті.")
