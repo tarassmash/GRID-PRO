@@ -219,7 +219,7 @@ class Bybit:
 
 # ---------- настройки стратегии ----------
 USE = Decimal("0.90")          # доля депозита в работе…
-POS_CHOICES = (5, 10, 25, 50, 100, 200, 500)
+POS_CHOICES = (5, 10, 25, 45, 50, 100, 200, 500)
 TP_CHOICES = ("0.3", "0.5", "1", "1.5", "3")   # тейк, % ниже средней цены шорта (выбирается перед запуском)
 FIRST_CHOICES = (0.5, 1, 2, 3)       # на сколько процентов выше цены стоит первая Sell (выбирается перед запуском)
 POS = Decimal("50")           # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
@@ -228,11 +228,11 @@ PER_STEP = 4                   # новых сеток за одну прове�
 MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.97"), 100, 10, None, Decimal("0.10"), True),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку, докупка-триггер, якорь)
          "ultra": (1, Decimal("0.005"), Decimal("0.003"), Decimal("0.97"), 200, 10, None, Decimal("0.065"), True),   # ультра-быстрые тейки: одна Post-Only Sell +0.5%, тейк 0.3%, якорь +1.5%
          "fast": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 200, 10, None, Decimal("0.08"), True),
-         "wide": (10, Decimal("0.005"), Decimal("0.005"), Decimal("0.97"), 1, 1, None, Decimal("0.03"), True),
+         "wide": (9, Decimal("0.005"), Decimal("0.005"), Decimal("0.97"), 1, 1, None, Decimal("0.03"), True),
          "combo": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 90, 12, None, Decimal("0.08"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
-WIDE_STEP = Decimal("0.005")                    # широкая сетка: шаг между Sell 0.5%, 10 уровней по 5 USDT = 50 USDT на монету
-WIDE_POS = 50
+WIDE_STEP = Decimal("0.005")                    # широкая сетка: шаг между Sell 0.5%, 9 уровней по 5 USDT = 45 USDT на монету (Bybit: не больше 10 условных ордеров на монету, один занимает якорь)
+WIDE_POS = 45
 WIDE_TURNOVER = 5e6
 COMBO = ("grid", "fast", "ultra")               # комбо: все три стратегии одновременно, каждая на минимальном лоте
 COMBO_POS = {"grid": 20, "fast": 15, "ultra": 5}   # минимум биржи ≈5 USDT на ордер: сетка 4×5, скальпинг 3×5, ультра 1×5
@@ -470,7 +470,7 @@ class ShortBot:
                 POS = Decimal(WIDE_POS)
                 self.st["pos"] = WIDE_POS
             self.save()
-        self.say("режим: " + ("📏 широка сітка: найрухливіша монета, 10 тригер-продажів з кроком 0.5% (+0.5…+5%), 50 USDT на монету, тейк 0.5%, якір +3% над верхнім" if m == "wide" else "🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
+        self.say("режим: " + ("📏 широка сітка: найрухливіша монета, 9 тригер-продажів з кроком 0.5% (+0.5…+4.5%), 45 USDT на монету, тейк 0.5%, якір +3% над верхнім" if m == "wide" else "🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -1640,7 +1640,7 @@ $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і 
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("tp").onchange=()=>{$("tp").dataset.touched="1"};
 $("first").onchange=()=>{$("first").dataset.touched="1"};
-$("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}if($("mode").value==="wide"){$("pos").value="50";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"],wide:["0.5","0.5"]}[$("mode").value];
+$("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}if($("mode").value==="wide"){$("pos").value="45";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"],wide:["0.5","0.5"]}[$("mode").value];
  $("first").value=d[0];$("tp").value=d[1];$("first").dataset.touched="1";$("tp").dataset.touched="1"};
 $("pos").onchange=()=>{$("pos").dataset.touched="1"};
 poll();hourLine();setInterval(hourLine,30000);setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
