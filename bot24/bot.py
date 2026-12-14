@@ -246,7 +246,7 @@ EXIT_DROP = Decimal("0.015")   # быстрый режим: выход из за
 EXIT_CVD = Decimal("-0.15")    # …и CVD за 3 минуты отрицательный (продавцы по рынку преобладают на 15%+)…
 EXIT_OI = Decimal("-0.003")    # …и открытый интерес за 15 минут упал на 0.3%+
 PUMP_TRAIL = Decimal("0.025")   # ультра: трейлинг на лонг-ноге замка — тянется за пампом вверх, закрывается на развороте (2.5% от макс.)
-TRAIL = Decimal("0.012")       # трейлинг-стоп на шорте: 1.2% от цены
+TRAIL = Decimal("0.025")       # трейлинг-стоп на шорте: 1.2% от цены
 LEG_STOP = Decimal("0.05")     # человек закрыл одну сторону замка — стоп на оставшуюся: 5% от цены
 TRIG_TRAIL = Decimal("0.01")   # трейлинг 1% для лонга, оставшегося без шорта
 TRIG_BATCH = 12                # сколько монет обрабатывать за одну проверку, чтобы не задерживать якоря и тейки
@@ -864,7 +864,7 @@ class ShortBot:
             c_ok, o_ok = cv is not None and cv <= float(EXIT_CVD), doi is not None and doi <= float(EXIT_OI)
             if down >= float(EXIT_DROP) and falling and c_ok and o_ok:
                 lvl = 2
-            elif down >= 0.007 and falling and ((cv is not None and cv <= -0.05) or (doi is not None and doi <= -0.001)):
+            elif down >= 0.007 and falling and cv is not None and cv <= -0.05 and doi is not None and doi <= -0.001:
                 lvl = 1
             txt = (f"ціна {down * 100:.2f}% нижче піку години, CVD {cv:+.2f}" if cv is not None else f"ціна {down * 100:.2f}% нижче піку години, CVD н/д") + \
                   (f", OI {doi * 100:+.2f}%" if doi is not None else ", OI н/д")
