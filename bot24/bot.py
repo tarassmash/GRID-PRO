@@ -228,8 +228,12 @@ PER_STEP = 4                   # новых сеток за одну прове�
 MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.97"), 100, 10, None, Decimal("0.10"), True),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку, докупка-триггер, якорь)
          "ultra": (1, Decimal("0.005"), Decimal("0.003"), Decimal("0.97"), 200, 10, None, Decimal("0.065"), True),   # ультра-быстрые тейки: одна Post-Only Sell +0.5%, тейк 0.3%, якорь +1.5%
          "fast": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 200, 10, None, Decimal("0.08"), True),
+         "wide": (10, Decimal("0.005"), Decimal("0.005"), Decimal("0.97"), 1, 1, None, Decimal("0.03"), True),
          "combo": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 90, 12, None, Decimal("0.08"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
+WIDE_STEP = Decimal("0.005")                    # широкая сетка: шаг между Sell 0.5%, 10 уровней по 5 USDT = 50 USDT на монету
+WIDE_POS = 50
+WIDE_TURNOVER = 5e6
 COMBO = ("grid", "fast", "ultra")               # комбо: все три стратегии одновременно, каждая на минимальном лоте
 COMBO_POS = {"grid": 20, "fast": 15, "ultra": 5}   # минимум биржи ≈5 USDT на ордер: сетка 4×5, скальпинг 3×5, ультра 1×5
 COMBO_SLOTS = 30                                # монет на каждую стратегию
@@ -262,7 +266,7 @@ PUMP_COOL = 600                # …и монету не берём 10 мину�
 FAST_TURNOVER = 1e6            # быстрый режим: оборот за сутки не меньше 1 млн USDT
 FAST_DOWN = -1.0               # …за сутки минус не менее 1%
 FAST_RANGE = 6.0               # …суточный размах (макс/мин) не меньше 6%: 1.5% берётся легко
-MAX_OPEN_BY = {"grid": 20, "fast": 20, "ultra": 50, "combo": 30}   # сколько монет с открытым шортом максимум, по режимам
+MAX_OPEN_BY = {"grid": 20, "fast": 20, "ultra": 50, "combo": 30, "wide": 5}   # сколько монет с открытым шортом максимум, по режимам
 MAX_OPEN = 20                 # не больше 20 монет с открытым шортом одновременно (режимы с тригерами)
 EXPO_X = Decimal("5")          # быстрый режим: заявки-тригеры ставятся на все монеты, но сумма ОТКРЫТЫХ шортов не больше 5× счёта
 PUMP_SKIP = 1.5                # в шорт не брать монету, выросшую за 30 минут больше чем на столько %
@@ -462,8 +466,11 @@ class ShortBot:
             if m == "combo":
                 POS = Decimal(5)
                 self.st["pos"] = 5
+            if m == "wide":
+                POS = Decimal(WIDE_POS)
+                self.st["pos"] = WIDE_POS
             self.save()
-        self.say("режим: " + ("🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
+        self.say("режим: " + ("📏 широка сітка: найрухливіша монета, 10 тригер-продажів з кроком 0.5% (+0.5…+5%), 50 USDT на монету, тейк 0.5%, якір +3% над верхнім" if m == "wide" else "🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -611,12 +618,12 @@ class ShortBot:
         """Для шорта: самые подвижные за 30 минут, кроме тех, что сейчас пампят."""
         if time.time() - self._scan_t < 60:
             return self._scan
-        if MODE in ("fast", "ultra"):            # скальпинг: монеты в нисходящем тренде с запасом волатильности, одним запросом тикеров
+        if MODE in ("fast", "ultra", "wide"):            # скальпинг: монеты в нисходящем тренде с запасом волатильности, одним запросом тикеров
             inst = self.instruments()
             rows = []
             for t in self.pub._req("GET", "/v5/market/tickers", {"category": "linear"}).get("list", []):
                 try:
-                    if t["symbol"] not in inst or float(t.get("turnover24h") or 0) < (ULTRA_TURNOVER if MODE == "ultra" else FAST_TURNOVER):
+                    if t["symbol"] not in inst or float(t.get("turnover24h") or 0) < {"ultra": ULTRA_TURNOVER, "wide": WIDE_TURNOVER}.get(MODE, FAST_TURNOVER):
                         continue
                     last, hi, lo = float(t["lastPrice"]), float(t["highPrice24h"]), float(t["lowPrice24h"])
                     chg, prev1h = float(t["price24hPcnt"]) * 100, float(t.get("prevPrice1h") or 0)
@@ -624,7 +631,9 @@ class ShortBot:
                         continue
                     rng = (hi / lo - 1) * 100
                     # тренд вниз: за сутки минус и за час не растёт; запас хода: суточный размах хватает на 1.5% с запасом
-                    if MODE == "ultra":      # защита от пампа на входе: не берём растущие и «горячие» монеты
+                    if MODE == "wide":       # самая подвижная монета, которая прямо сейчас не пампит
+                        ok = last <= prev1h * 1.02 and rng >= 8
+                    elif MODE == "ultra":      # защита от пампа на входе: не берём растущие и «горячие» монеты
                         ok = chg <= 0 and last <= prev1h and rng >= ULTRA_RANGE
                     else:
                         ok = chg <= FAST_DOWN and last <= prev1h * 1.002 and rng >= FAST_RANGE
@@ -664,7 +673,7 @@ class ShortBot:
         _, _, ask = self.api.bbo(sym)
         rows = []
         for n in range(LEVELS):
-            off = FAST_OFFS[n] if MODE == "fast" and n < len(FAST_OFFS) else GRID * (2 ** n - 1)
+            off = WIDE_STEP * n if MODE == "wide" else FAST_OFFS[n] if MODE == "fast" and n < len(FAST_OFFS) else GRID * (2 ** n - 1)
             price = q(ask * (1 + FIRST + off), tick, up=True)
             qty = q(POS / LEVELS / price, step)
             floor = max(Decimal(lot.get("minOrderQty") or "0"), q(Decimal(lot.get("minNotionalValue") or "5") / price, step, up=True))
@@ -988,7 +997,7 @@ class ShortBot:
                     except BybitError as e:
                         self.say(f"{sym}: трейлінг на лонг не виставлено: {e}")
                 self.lock_signal(sym)
-                if MODE in ("fast", "ultra") and not slot.get("exit"):
+                if MODE in ("fast", "ultra", "wide") and not slot.get("exit"):
                     self.lock_exit(sym, slot, short, long_)
                 return
             if short and not long_ and MODE == "ultra" and slot.get("lt") and not slot.get("exit"):
@@ -1460,7 +1469,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 #go{width:100%;padding:13px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer}#go:disabled{opacity:.5}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
-<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="grid">Сітка</option><option value="fast">⚡ Скальпінг</option><option value="ultra">⚡⚡ Ультра-тейки</option><option value="combo">🧪 Комбо</option></select></div>
+<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="grid">Сітка</option><option value="fast">⚡ Скальпінг</option><option value="ultra">⚡⚡ Ультра-тейки</option><option value="combo">🧪 Комбо</option><option value="wide">📏 Широка сітка</option></select></div>
 <button id="b" disabled>…</button>
 <div id="pw" style="margin:6px 0"><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.5">+0.5%</option><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Тейк (нижче середньої): <select id="tp" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.3">0.3%</option><option value="0.5">0.5%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="3">3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
@@ -1631,7 +1640,7 @@ $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і 
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("tp").onchange=()=>{$("tp").dataset.touched="1"};
 $("first").onchange=()=>{$("first").dataset.touched="1"};
-$("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"]}[$("mode").value];
+$("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}if($("mode").value==="wide"){$("pos").value="50";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"],wide:["0.5","0.5"]}[$("mode").value];
  $("first").value=d[0];$("tp").value=d[1];$("first").dataset.touched="1";$("tp").dataset.touched="1"};
 $("pos").onchange=()=>{$("pos").dataset.touched="1"};
 poll();hourLine();setInterval(hourLine,30000);setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
