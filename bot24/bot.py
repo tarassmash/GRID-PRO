@@ -264,7 +264,7 @@ CRYPTO_TYPES = {"", "innovation", "adventure"}   # без акций, метал
 STABLES = {"USDC", "FDUSD", "TUSD", "DAI", "USDE", "USDD", "PYUSD", "BUSD", "EUR", "USDR", "USD1", "RLUSD", "XAUT", "PAXG"}
 PREFIX = "ss1"                 # ss1g — Sell сетки, ss1t — тейк, ss1a — якорь, ss1b — старый триггер пробоя (снимается)
 LONG, SHORT = 1, 2             # positionIdx в хедж-режиме
-DAY_LOSS = Decimal("0.50")     # счёт потерял за день 50% — снять всё, закрыть всё, до конца суток (UTC) не торговать
+DAY_LOSS = Decimal("0.80")     # счёт потерял за день 50% — снять всё, закрыть всё, до конца суток (UTC) не торговать
 REBASE = "2026-12-07"          # рахунок поповнили: один раз узяти нинішній баланс за старт доби
 POLL = 4
 
@@ -464,7 +464,7 @@ class ShortBot:
                 return
             self.st.update(locked=False, day=None)     # day=None — следующая проверка возьмёт новую точку отсчёта
             self.save()
-        self.say("🔓 денний ліміт скинуто вручну, новий відлік −50% від поточного балансу")
+        self.say("🔓 денний ліміт скинуто вручну, новий відлік −80% від поточного балансу")
         self.set_enabled(True)
 
     # ---------- биржа ----------
@@ -1349,7 +1349,7 @@ class ShortBot:
                 "equity": eq, "result": eq - float(start) if eq is not None and start else None,
                 "positions": self.view["positions"], "armed": self.view["armed"],
                 "error": self.error,
-                "blocked": "Денний ліміт -50% спрацював. Торгівля заблокована до 00:00 UTC" if self.st.get("locked") else
+                "blocked": "Денний ліміт -80% спрацював. Торгівля заблокована до 00:00 UTC" if self.st.get("locked") else
                            "STOP_ALL=1 у змінних Railway" if STOP_ALL else
                            "немає ключів Bybit" if not (KEY and SECRET) else
                            "не задано APP_PASSWORD" if ON_SERVER and not APP_PASSWORD else ""}
