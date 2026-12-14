@@ -776,7 +776,9 @@ class ShortBot:
             title = "чекає на ціну, позиції немає"
             lines = ["Лімітні продажі: " + (waiting or "ставляться"), f"Якір: {anchor}",
                      f"Якщо жоден не виконається ще ≈{left} хв, візьму іншу монету"]
-        return {"symbol": sym, "title": title, "lines": lines, "pnl": pnl, "lock": bool(slot.get("lock") or (short and long_))}
+        lk = bool(slot.get("lock") or (short and long_))
+        sg = self.__dict__.get("_sg", {}).get(sym, (0, 0))[1] if lk and short and long_ else 0
+        return {"symbol": sym, "title": title, "lines": lines, "pnl": pnl, "lock": lk, "sig": sg}
 
     def trail(self, sym, pos):
         tick = self.tick_of(sym)
@@ -829,6 +831,61 @@ class ShortBot:
             self.say(f"{sym}: трейлінг не виставлено: {e}")
         slot["exit"] = True
         self.save()
+
+    def lock_data(self, sym):
+        """Данные для графика замка: цена 1м, OI 5м, накопленный CVD по минутам + уровень сигнала разворота пампа."""
+        c = self.__dict__.setdefault("_ld", {})
+        if sym in c and time.time() - c[sym][0] < 15:
+            return c[sym][1]
+        ks = self.klines(sym, 60)                                  # новые свечи первыми
+        pts = [[int(k[0]) // 1000, float(k[4])] for k in reversed(ks)]
+        tr = self.pub._req("GET", "/v5/market/recent-trade", {"category": "linear", "symbol": sym, "limit": 1000}).get("list", [])
+        oi = self.pub._req("GET", "/v5/market/open-interest", {"category": "linear", "symbol": sym, "intervalTime": "5min", "limit": 13}).get("list", [])
+        oiv = [[int(r["timestamp"]) // 1000, float(r["openInterest"])] for r in reversed(oi)]
+        by = {}
+        for t in tr:
+            m = int(float(t["time"]) // 60000) * 60
+            by[m] = by.get(m, 0.0) + (float(t["size"]) if t.get("side") == "Buy" else -float(t["size"]))
+        cum, cvd = 0.0, []
+        for m in sorted(by):
+            cum += by[m]
+            cvd.append([m, round(cum, 6)])
+        lvl, txt = 0, "падіння поки не видно"
+        if len(ks) >= 10:
+            peak, price = max(float(k[2]) for k in ks), float(ks[0][4])
+            down = 1 - price / peak if peak else 0
+            cut = (time.time() - 180) * 1000
+            recent = [t for t in tr if float(t["time"]) >= cut]
+            b = sum(float(t["size"]) for t in recent if t.get("side") == "Buy")
+            sl = sum(float(t["size"]) for t in recent if t.get("side") == "Sell")
+            cv = (b - sl) / (b + sl) if len(recent) >= 50 and b + sl > 0 else None
+            doi = oiv[-1][1] / oiv[-4][1] - 1 if len(oiv) >= 4 and oiv[-4][1] else None
+            falling = price < float(ks[3][4])
+            c_ok, o_ok = cv is not None and cv <= float(EXIT_CVD), doi is not None and doi <= float(EXIT_OI)
+            if down >= float(EXIT_DROP) and falling and c_ok and o_ok:
+                lvl = 2
+            elif down >= 0.007 and falling and ((cv is not None and cv <= -0.05) or (doi is not None and doi <= -0.001)):
+                lvl = 1
+            txt = (f"ціна {down * 100:.2f}% нижче піку години, CVD {cv:+.2f}" if cv is not None else f"ціна {down * 100:.2f}% нижче піку години, CVD н/д") + \
+                  (f", OI {doi * 100:+.2f}%" if doi is not None else ", OI н/д")
+        d = {"p": pts, "oi": oiv, "cvd": cvd, "sig": {"lvl": lvl, "txt": txt}}
+        c[sym] = (time.time(), d)
+        return d
+
+    def lock_signal(self, sym):
+        """Замок: следим за разворотом пампа и сообщаем человеку, где закрывать ногу вручную. Ничего сам не закрывает."""
+        now = time.time()
+        st = self.__dict__.setdefault("_sg", {})
+        if now - st.get(sym, (0, 0))[0] < 20:
+            return
+        try:
+            lvl = self.lock_data(sym)["sig"]
+        except (BybitError, KeyError, ValueError, ArithmeticError, IndexError):
+            return
+        old = st.get(sym, (0, 0))[1]
+        st[sym] = (now, lvl["lvl"])
+        if lvl["lvl"] > old:
+            self.say(f"{sym}: {'🔴 ПАДІННЯ ПІДТВЕРДЖЕНО — час закривати лонг-ногу' if lvl['lvl'] == 2 else '🟡 памп слабшає'} ({lvl['txt']})")
 
     def leg_stop(self, sym, slot, pos, idx):
         """От замка осталась одна сторона: один раз поставить на неё стоп. Чужой/передвинутый стоп не трогаем."""
@@ -891,6 +948,7 @@ class ShortBot:
                         self.say(f"{sym}: на лонг {long_['size']} поставлено трейлінг {PUMP_TRAIL * 100:.1f}%, беру рух пампу")
                     except BybitError as e:
                         self.say(f"{sym}: трейлінг на лонг не виставлено: {e}")
+                self.lock_signal(sym)
                 if MODE in ("fast", "ultra") and not slot.get("exit"):
                     self.lock_exit(sym, slot, short, long_)
                 return
@@ -1322,7 +1380,7 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <div id="pw" style="margin:6px 0"><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.5">+0.5%</option><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Тейк (нижче середньої): <select id="tp" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.3">0.3%</option><option value="0.5">0.5%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="3">3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
-<div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><p class="err" id="err" role="alert"></p>
+<div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><div id="sg"></div><p class="err" id="err" role="alert"></p>
 <details><summary>Як працює бот</summary>
 <p>1. Вибирає рухливі ліквідні монети, які зараз не пампляться, і ставить 4 лімітні продажі: перший на 3% вище ціни, наступні ще через 3%, 6% і 12% (разом до 50 USDT на монету, максимальне плече).</p>
 <p>2. Коли продажі виконуються, відкривається шорт. Тейк на 3% нижче середньої ціни фіксує прибуток.</p>
@@ -1332,7 +1390,7 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-pnl">Дохід</button><button id="t-hist">Угоди 24 год</button><button id="t-test">Перевірка</button></nav>
 <section id="p-now"></section><section id="p-log" hidden></section><section id="p-pnl" hidden></section><section id="p-hist" hidden></section><section id="p-test" hidden></section>
 </main><script>
-const $=i=>document.getElementById(i);let S=null,tab="now";
+const $=i=>document.getElementById(i);let S=null,tab="now";const OPEN=new Set(),LD={},PS={};
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
 const sign=(v,d=2)=>(v>0?"+":"")+v.toFixed(d), tone=v=>v>0?"plus":v<0?"minus":"";
 const when=t=>new Date(t*1000).toLocaleString("uk-UA",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"});
@@ -1345,7 +1403,7 @@ function posUi(){const tp=$("tp");tp.disabled=S.enabled||S.closing;if(S.enabled|
  const sel=$("pos");if(!sel.options.length){S.pos_choices.forEach(v=>sel.append(new Option(v,v)));sel.dataset.touched=""}
  sel.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!sel.dataset.touched)sel.value=S.pos}
 function show(){posUi();const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.enabled?"on":"";
- $("r").hidden=!S.locked;
+ $("r").hidden=!S.locked;sigUi();
  b.textContent=S.closing?"ЗАКРИВАЮ…":S.enabled?"■ СТОП і закрити все":"▶ SELL";
  $("eq").textContent=S.equity==null?"—":S.equity.toFixed(2)+" USDT";
  $("res").textContent=[S.result==null?"":"з моменту запуску: "+sign(S.result)+" USDT",S.available==null?"":"вільно: "+S.available.toFixed(2)].filter(Boolean).join(" · ");
@@ -1355,11 +1413,26 @@ function show(){posUi();const b=$("b");b.disabled=!!S.blocked||S.closing;b.class
  const p=$("p-now");p.textContent="";
  if(S.note)p.append(card("Що відбувається","","",[S.note],S.checked?"остання перевірка біржі: "+when(S.checked):""));
  if(S.armed)p.append(card("Старі тригери","","",["знімаю, залишилось "+S.armed]));
- const add=c=>p.append(card(c.symbol+" · "+c.title,c.pnl?sign(c.pnl,3):"",tone(c.pnl),c.lines));
+ const add=c=>{const k=card(c.symbol+" · "+c.title,c.pnl?sign(c.pnl,3):"",tone(c.pnl),c.lines);
+  if(c.lock){if(c.sig)k.style.borderColor=c.sig>1?"#ff7b86":"#e0a526";const o=OPEN.has(c.symbol),bt=el("button",(o?"▼ ":"▶ ")+"Графік: ціна, OI, CVD");bt.style.cssText="margin-top:8px;width:100%;padding:9px;border-radius:10px;border:1px solid #2a3142;background:#1a2030;color:#e6e9ef;font-size:15px";
+   const bx=el("div");bt.onclick=()=>{if(OPEN.has(c.symbol))OPEN.delete(c.symbol);else OPEN.add(c.symbol);show()};k.append(bt,bx);if(o)lkLoad(c.symbol,bx)}
+  p.append(k)};
  const work=S.now.filter(c=>!c.lock),locks=S.now.filter(c=>c.lock);
  if(S.now.length)p.append(el("h3","Робочі боти: "+work.length+" з "+S.slots));work.forEach(add);
  if(locks.length){const sum=locks.reduce((a,c)=>a+c.pnl,0);
   p.append(el("h3","🔒 Замки окремо: "+locks.length+" · разом "+sign(sum)+" USDT"));locks.forEach(add)}}
+function lkSvg(d){const W=600,P=70,G=6,L=4,R=4,p=d.p;if(!p||p.length<3)return"";const t0=p[0][0],t1=p[p.length-1][0],X=t=>L+(t-t0)/((t1-t0)||1)*(W-L-R);
+ const pan=(i,arr,col,name,zero)=>{if(!arr||arr.length<2)return"";const y0=i*(P+G),vs=arr.map(a=>a[1]);let hi=Math.max(...vs),lo=Math.min(...vs);if(zero){hi=Math.max(hi,0);lo=Math.min(lo,0)}if(hi-lo<1e-12){hi+=1;lo-=1}const Y=v=>y0+4+(hi-v)/(hi-lo)*(P-8);
+  let s=`<rect x="0" y="${y0}" width="${W}" height="${P}" fill="#0e1117" rx="6"/>`;if(zero)s+=`<line x1="${L}" x2="${W-R}" y1="${Y(0)}" y2="${Y(0)}" stroke="#3a4152"/>`;
+  s+=`<path d="${arr.map((a,k)=>(k?"L":"M")+X(Math.max(t0,a[0])).toFixed(1)+" "+Y(a[1]).toFixed(1)).join("")}" fill="none" stroke="${col}" stroke-width="1.8" stroke-linejoin="round"/>`;
+  return s+`<text x="8" y="${y0+14}" fill="${col}" font-size="12">${name}</text>`};
+ return `<svg viewBox="0 0 ${W} ${3*P+2*G}" style="width:100%;height:auto;display:block;margin-top:8px">${pan(0,p,"#e0a526","Ціна "+p[p.length-1][1],0)}${pan(1,d.oi,"#6aa8ff","Відкритий інтерес OI (5 хв)",0)}${pan(2,d.cvd,"#4cc38a","CVD накопичений (по хвилинах)",1)}</svg>`}
+async function lkLoad(sym,box){const o=LD[sym];if(o&&o.d)box.innerHTML=lkSvg(o.d)+"<div class=mut>"+o.d.sig.txt+"</div>";
+ if(o&&Date.now()-o.t<15000)return;LD[sym]={t:Date.now(),d:o&&o.d};try{const d=await get("/api/lock?s="+sym);LD[sym]={t:Date.now(),d:d};box.innerHTML=lkSvg(d)+"<div class=mut>"+d.sig.txt+"</div>"}catch(e){if(!o||!o.d)box.textContent="немає даних"}}
+function beep(l){try{navigator.vibrate&&navigator.vibrate(l>1?[300,100,300,100,300]:[200])}catch(e){}try{const a=new (window.AudioContext||window.webkitAudioContext)(),n=l>1?3:1;for(let i=0;i<n;i++){const o=a.createOscillator(),g=a.createGain();o.frequency.value=l>1?880:520;o.connect(g);g.connect(a.destination);g.gain.value=.2;o.start(a.currentTime+i*.35);o.stop(a.currentTime+i*.35+.2)}}catch(e){}}
+function sigUi(){const box=$("sg");box.textContent="";const hot=S.now.filter(c=>c.lock&&c.sig>0).sort((a,b)=>b.sig-a.sig);
+ for(const c of hot){const k=card((c.sig>1?"🔴 ":"🟡 ")+c.symbol,c.sig>1?"ЗАКРИВАЙ ЛОНГ":"памп слабшає",c.sig>1?"minus":"mut",[c.sig>1?"Падіння підтверджене ціною, CVD і OI одразу. Час закрити лонг-ногу вручну.":"Памп втрачає силу, чекай підтвердження."]);k.style.borderColor=c.sig>1?"#ff7b86":"#e0a526";box.append(k)}
+ let up=0;for(const c of S.now){if(!c.lock)continue;const o=PS[c.symbol]||0;if((c.sig||0)>o)up=Math.max(up,c.sig);PS[c.symbol]=c.sig||0}if(up)beep(up)}
 async function get(u){const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
 async function poll(){try{S=await get("/api/status");show()}catch(e){$("err").textContent="немає звʼязку з сервером"}}
 
@@ -1517,6 +1590,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"log": BOT.log[:500]})
         if self.path == "/api/backtest":
             return self._send(200, BOT.test)
+        if self.path.startswith("/api/lock?s="):
+            sym = self.path.split("=", 1)[1][:30]
+            if sym not in BOT.st["slots"]:
+                return self._send(404, {"error": "немає такої монети в замку"})
+            try:
+                return self._send(200, BOT.lock_data(sym))
+            except Exception as e:
+                return self._send(502, {"error": str(e)[:100]})
         if self.path == "/api/btc":
             try:
                 return self._send(200, {"c": BOT.btc5()})
