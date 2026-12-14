@@ -227,20 +227,8 @@ MAX_SLOTS = 20                 # монет одновременно, наско
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
 MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.90"), 20, 4, None, Decimal("0.10"), False),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку, докупка-триггер, якорь)
          "ultra": (1, Decimal("0.005"), Decimal("0.003"), Decimal("0.90"), 20, 4, None, Decimal("0.065"), False),   # ультра-быстрые тейки: одна Post-Only Sell +0.5%, тейк 0.3%, якорь +1.5%
-         "fast": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 200, 10, None, Decimal("0.08"), True),
-         "brk": (1, Decimal("0.03"), Decimal("0.03"), Decimal("0.97"), 100, 10, None, Decimal("0.05"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
+         "fast": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 200, 10, None, Decimal("0.08"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
-BRK_WIN = 30                   # пробой: максимум за последние 30 минут
-BRK_BUF = 0.001                # …тригер Buy на 0.1% выше максимума
-BRK_NEAR = 0.015               # …ставим тригер, только если цена не дальше 1.5% под уровнем
-BRK_VOL = 3.0                  # …и оборот последних 3 минут в 3+ раза выше среднего за предыдущие 27
-BRK_TRAIL = Decimal("0.025")   # трейлинг на лонге пробоя: 2.5% от максимума
-BRK_LOCK = Decimal("0.05")     # замок: Sell-тригер на 5% ниже входа — ставится, только когда CVD и OI падают
-BRK_CVD = Decimal("-0.10")     # CVD за 3 минуты ≤ −0.10 …
-BRK_OI = Decimal("-0.002")     # … и OI за 15 минут ≤ −0.2% = пробой слабеет
-BRK_LEV = 10                   # плечо на монету не выше 10x
-BRK_EXPO = Decimal("3")        # сумма открытых лонгов не больше 3× счёта
-BRK_SCAN = 60
 FAST_OFFS = (Decimal("0"), Decimal("0.03"), Decimal("0.12"))   # быстрый режим: Sell на F, F+3%, F+12% — третья высоко, чтобы сильно улучшать среднюю
 TRIG = False
 DCA = None                     # триггер-доливка (только быстрый режим): +10% от первой точки входа, тот же объём
@@ -456,7 +444,7 @@ class ShortBot:
             self.st.pop("tp", None)              # у каждого режима свой тейк по умолчанию
             self.st["mode"] = m
             self.save()
-        self.say("режим: " + ("⚡⚡ ультра-тейки (1 заявка +0.5%, тейк 0.3%, захист від пампу)" if m == "ultra" else "🚀 пробій: тригери Buy над 30-хв максимумом на багатьох монетах (обсяг ×3+), трейлінг 2.5%, замок −5% при падінні CVD і OI" if m == "brk" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка"))
+        self.say("режим: " + ("⚡⚡ ультра-тейки (1 заявка +0.5%, тейк 0.3%, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -844,146 +832,6 @@ class ShortBot:
         slot["exit"] = True
         self.save()
 
-    def flow(self, sym):
-        """(CVD за 3 хв, зміна OI за 15 хв) або None, якщо даних мало."""
-        tr = self.pub._req("GET", "/v5/market/recent-trade", {"category": "linear", "symbol": sym, "limit": 1000}).get("list", [])
-        cut = (time.time() - 180) * 1000
-        rec = [t for t in tr if float(t["time"]) >= cut]
-        b = sum(Decimal(t["size"]) for t in rec if t.get("side") == "Buy")
-        sl = sum(Decimal(t["size"]) for t in rec if t.get("side") == "Sell")
-        if len(rec) < 30 or b + sl == 0:
-            return None
-        oi = self.pub._req("GET", "/v5/market/open-interest", {"category": "linear", "symbol": sym, "intervalTime": "5min", "limit": 4}).get("list", [])
-        if len(oi) < 4 or Decimal(oi[3]["openInterest"]) == 0:
-            return None
-        return (b - sl) / (b + sl), Decimal(oi[0]["openInterest"]) / Decimal(oi[3]["openInterest"]) - 1
-
-    def brk_scan(self):
-        """Монеты у пробоя 30-минутного максимума при растущем обороте: {символ: (уровень, во сколько раз оборот)} и признак «свежее»."""
-        if time.time() - getattr(self, "_brk_t", 0) < BRK_SCAN:
-            return self._brk, False
-
-        def one(sym):
-            try:
-                k = self.klines(sym, BRK_WIN + 1)
-                if len(k) < BRK_WIN + 1:
-                    return None
-                price, hi = float(k[0][4]), max(float(x[2]) for x in k[1:])
-                rec, base = sum(float(x[6]) for x in k[:3]) / 3, sum(float(x[6]) for x in k[3:]) / (len(k) - 3)
-            except (BybitError, KeyError, ValueError, IndexError):
-                return None
-            if base <= 0 or hi <= 0 or price <= 0:
-                return None
-            level, ratio = hi * (1 + BRK_BUF), rec / base
-            if price >= level or price < level * (1 - BRK_NEAR) or ratio < BRK_VOL:
-                return None
-            return ratio, sym, level
-
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            rows = sorted((r for r in ex.map(one, self.top()[:250]) if r), reverse=True)
-        self._brk = {sym: (Decimal(repr(level)), ratio) for ratio, sym, level in rows}
-        self._brk_t = time.time()
-        return self._brk, True
-
-    def brk_place(self, sym, level, available):
-        i = self.instruments()[sym]
-        lot, tick, step = i["lotSizeFilter"], Decimal(i["priceFilter"]["tickSize"]), Decimal(i["lotSizeFilter"]["qtyStep"])
-        trig = q(level, tick, up=True)
-        qty = q(POS / trig, step)
-        if qty < Decimal(lot.get("minOrderQty") or "0") or qty * trig < Decimal(lot.get("minNotionalValue") or "5"):
-            return False
-        lev = min(Decimal(i["leverageFilter"]["maxLeverage"]), Decimal(BRK_LEV))
-        if POS / lev * Decimal("1.02") > available * Decimal("0.98"):
-            return False
-        self.hedge(sym, lev)
-        self.order("b", sym, "Buy", qty, LONG, triggerPrice=str(trig), triggerDirection=1, triggerBy="LastPrice")
-        with self.lock:
-            self.st["trig"][sym] = {"set": time.time(), "level": str(trig), "qty": str(qty)}
-            self.save()
-        return True
-
-    def brk_step(self, orders, positions, equity, available):
-        """Режим пробоя: тригеры Buy над максимумом на многих монетах; лонг ведёт трейлинг; при слабости CVD+OI — замок Sell на −5%."""
-        now = time.time()
-        scan, fresh = self.brk_scan()
-        for sym, t in list(self.st["trig"].items()):
-            pos = positions.get(sym, {})
-            long_, short = pos.get(LONG), pos.get(SHORT)
-            mine = [o for o in orders.get(sym, []) if str(o.get("orderLinkId") or "").startswith(PREFIX)]
-            buys, locks = [o for o in mine if kind(o) == "ss1b"], [o for o in mine if kind(o) == "ss1k"]
-            try:
-                if short:                                        # замок собрался (или остался один шорт): дальше ведёт manage()
-                    self.cancel(sym, buys + locks)
-                    with self.lock:
-                        self.st["trig"].pop(sym, None)
-                        self.st["slots"][sym] = {"margin": "0", "t": now, "low": "0", "had": True, "lock": True,
-                                                 "born": t.get("since") or t.get("set", now)}
-                        self.save()
-                    if long_:
-                        self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": LONG,
-                                                                "tpslMode": "Full", "trailingStop": "0"}, ("34040",))
-                    self.say(f"🔒 {sym}: пробій хибний, замок: шорт {short['size']}" + (f", лонг {long_['size']}" if long_ else "") + ". Далі веде замок")
-                elif long_:
-                    tick = self.tick_of(sym)
-                    if not t.get("had"):
-                        t.update(had=True, since=now, entry=long_["avgPrice"])
-                        self.save()
-                        self.cancel(sym, buys)
-                        self.say(f"🚀 {sym}: пробій, лонг {long_['size']} по {long_['avgPrice']}")
-                    if not t.get("trl") and now - t.get("trl_try", 0) > 30:
-                        t["trl_try"] = now
-                        price = self.api.price(sym)
-                        self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": LONG, "tpslMode": "Full",
-                                                                "trailingStop": str(q(price * BRK_TRAIL, tick, up=True))}, ("34040",))
-                        t["trl"] = True
-                        self.save()
-                        self.say(f"{sym}: трейлінг {BRK_TRAIL * 100:.1f}% на лонг, тягну памп")
-                    if not locks and now - t.get("chk", 0) >= 20:
-                        t["chk"] = now
-                        f = self.flow(sym)
-                        if f and f[0] <= BRK_CVD and f[1] <= BRK_OI:       # пробой слабеет: CVD и OI падают — замок Sell на −5% от входа
-                            lvl, price, size = q(Decimal(t["entry"]) * (1 - BRK_LOCK), tick), self.api.price(sym), long_["size"]
-                            if price <= lvl:
-                                self.order("k", sym, "Sell", size, SHORT)
-                            else:
-                                self.order("k", sym, "Sell", size, SHORT, triggerPrice=str(lvl), triggerDirection=2, triggerBy="LastPrice")
-                            self.say(f"{sym}: CVD {f[0]:+.2f} і OI {f[1] * 100:+.2f}% падають — замок: Sell {size} на {lvl} ({BRK_LOCK * 100:.0f}% нижче входу)")
-                elif t.get("had"):
-                    self.cancel(sym, buys + locks)
-                    self.forget("trig", sym, LOCK_COOL)
-                    self.say(f"{sym}: лонг пробою закрито (трейлінг або вручну)")
-                    if t.get("since"):
-                        self.report(sym, t["since"])
-                elif now - t.get("set", 0) > 30:                    # ще не спрацював: тримаємо тригер, поки монета у списку і рівень той самий
-                    cand = scan.get(sym)
-                    if not buys or (fresh and (not cand or abs(cand[0] / Decimal(t["level"]) - 1) > Decimal("0.004"))):
-                        self.cancel(sym, buys)
-                        self.forget("trig", sym)
-            except (BybitError, KeyError, ValueError, ArithmeticError) as e:
-                self.say(f"{sym}: {e}")
-        armed = sum(1 for t in self.st["trig"].values() if not t.get("had"))
-        held = sum(1 for t in self.st["trig"].values() if t.get("had"))
-        opened = sum((Decimal(positions[s][LONG]["size"]) * Decimal(positions[s][LONG].get("avgPrice") or 0)
-                      for s in self.st["trig"] if s in positions and LONG in positions[s]), Decimal(0))
-        self.note = f"Пробій: тригери Buy стоять на {armed} монетах, відкрито лонгів {held}."
-        if opened >= equity * BRK_EXPO:
-            self.note += f" Ліміт: лонги на {opened:.0f} USDT з {equity * BRK_EXPO:.0f} ({BRK_EXPO}× рахунку), нові тригери не ставлю."
-            return
-        bad, placed = self.__dict__.setdefault("_brk_bad", {}), 0
-        for sym, (level, ratio) in scan.items():
-            if len(self.st["trig"]) + sum(1 for x in self.st["slots"].values() if not x.get("lock")) >= MAX_SLOTS or placed >= PER_STEP:
-                break
-            if sym in self.st["trig"] or sym in self.st["slots"] or sym in positions or sym in orders \
-                    or self.st["cool"].get(sym, 0) > now or bad.get(sym, 0) > now:
-                continue
-            try:
-                if self.brk_place(sym, level, available):
-                    placed += 1
-                    self.say(f"{sym}: тригер Buy на {level:.8g} (30-хв максимум), обсяг ×{ratio:.1f}")
-            except BybitError as e:
-                bad[sym] = now + 600
-                self.say(f"{sym}: тригер не виставлено: {e}")
-
     def lock_data(self, sym):
         """Данные для графика замка: цена 1м, OI 5м, накопленный CVD по минутам + уровень сигнала разворота пампа."""
         c = self.__dict__.setdefault("_ld", {})
@@ -1101,7 +949,7 @@ class ShortBot:
                     except BybitError as e:
                         self.say(f"{sym}: трейлінг на лонг не виставлено: {e}")
                 self.lock_signal(sym)
-                if MODE in ("fast", "ultra", "brk") and not slot.get("exit"):
+                if MODE in ("fast", "ultra") and not slot.get("exit"):
                     self.lock_exit(sym, slot, short, long_)
                 return
             if short and not long_ and MODE == "ultra" and slot.get("lt") and not slot.get("exit"):
@@ -1386,11 +1234,8 @@ class ShortBot:
                     self.manage(sym, slot, orders.get(sym, []), positions.get(sym, {}))
                 except (BybitError, KeyError) as e:
                     self.say(f"{sym}: {e}")
-            if MODE == "brk":
-                self.brk_step(orders, positions, equity, available)
-            else:
-                self.fill_slots(orders, positions, budget, available)
-                self.old_triggers(orders, positions)
+            self.fill_slots(orders, positions, budget, available)
+            self.old_triggers(orders, positions)
             self.unhedge(orders, positions)
         else:
             self.note = "Бот вимкнений: нічого не відкриває. Натисніть «▶ SELL», щоб почати."
@@ -1418,7 +1263,7 @@ class ShortBot:
                                       f"Трейлінг-стоп: вихід, коли ціна відкотиться від максимуму на {dist or '1%'}"]})
         self.view = {"equity": float(equity), "positions": rows, "now": now,
                      "available": float(available), "checked": int(time.time()),
-                     "armed": 0 if MODE == "brk" else sum(1 for t in self.st["trig"].values() if not t.get("had"))}
+                     "armed": sum(1 for t in self.st["trig"].values() if not t.get("had"))}
 
     def run(self):
         synced = 0
@@ -1530,7 +1375,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 #go{width:100%;padding:13px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer}#go:disabled{opacity:.5}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
-<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="grid">Сітка</option><option value="fast">⚡ Скальпінг</option><option value="ultra">⚡⚡ Ультра-тейки</option><option value="brk">🚀 Пробій</option></select></div>
+<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="grid">Сітка</option><option value="fast">⚡ Скальпінг</option><option value="ultra">⚡⚡ Ультра-тейки</option></select></div>
 <button id="b" disabled>…</button>
 <div id="pw" style="margin:6px 0"><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.5">+0.5%</option><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Тейк (нижче середньої): <select id="tp" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.3">0.3%</option><option value="0.5">0.5%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="3">3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
@@ -1696,7 +1541,7 @@ $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і 
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("tp").onchange=()=>{$("tp").dataset.touched="1"};
 $("first").onchange=()=>{$("first").dataset.touched="1"};
-$("mode").onchange=()=>{$("mode").dataset.touched="1";const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],brk:["3","3"]}[$("mode").value];
+$("mode").onchange=()=>{$("mode").dataset.touched="1";const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"]}[$("mode").value];
  $("first").value=d[0];$("tp").value=d[1];$("first").dataset.touched="1";$("tp").dataset.touched="1"};
 $("pos").onchange=()=>{$("pos").dataset.touched="1"};
 poll();hourLine();setInterval(hourLine,30000);setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
