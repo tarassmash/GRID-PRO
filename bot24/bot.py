@@ -227,8 +227,12 @@ MAX_SLOTS = 20                 # монет одновременно, наско
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
 MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.97"), 100, 10, None, Decimal("0.10"), True),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку, докупка-триггер, якорь)
          "ultra": (1, Decimal("0.005"), Decimal("0.003"), Decimal("0.97"), 200, 10, None, Decimal("0.065"), True),   # ультра-быстрые тейки: одна Post-Only Sell +0.5%, тейк 0.3%, якорь +1.5%
-         "fast": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 200, 10, None, Decimal("0.08"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
+         "fast": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 200, 10, None, Decimal("0.08"), True),
+         "combo": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 90, 12, None, Decimal("0.08"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
+COMBO = ("grid", "fast", "ultra")               # комбо: все три стратегии одновременно, каждая на минимальном лоте
+COMBO_POS = {"grid": 20, "fast": 15, "ultra": 5}   # минимум биржи ≈5 USDT на ордер: сетка 4×5, скальпинг 3×5, ультра 1×5
+COMBO_SLOTS = 30                                # монет на каждую стратегию
 FAST_OFFS = (Decimal("0"), Decimal("0.03"), Decimal("0.12"))   # быстрый режим: Sell на F, F+3%, F+12% — третья высоко, чтобы сильно улучшать среднюю
 TRIG = False
 DCA = None                     # триггер-доливка (только быстрый режим): +10% от первой точки входа, тот же объём
@@ -258,7 +262,7 @@ PUMP_COOL = 600                # …и монету не берём 10 мину�
 FAST_TURNOVER = 1e6            # быстрый режим: оборот за сутки не меньше 1 млн USDT
 FAST_DOWN = -1.0               # …за сутки минус не менее 1%
 FAST_RANGE = 6.0               # …суточный размах (макс/мин) не меньше 6%: 1.5% берётся легко
-MAX_OPEN_BY = {"grid": 20, "fast": 20, "ultra": 50}   # сколько монет с открытым шортом максимум, по режимам
+MAX_OPEN_BY = {"grid": 20, "fast": 20, "ultra": 50, "combo": 30}   # сколько монет с открытым шортом максимум, по режимам
 MAX_OPEN = 20                 # не больше 20 монет с открытым шортом одновременно (режимы с тригерами)
 EXPO_X = Decimal("5")          # быстрый режим: заявки-тригеры ставятся на все монеты, но сумма ОТКРЫТЫХ шортов не больше 5× счёта
 PUMP_SKIP = 1.5                # в шорт не брать монету, выросшую за 30 минут больше чем на столько %
@@ -434,9 +438,19 @@ class ShortBot:
             self.save()
         self.say(f"перша заявка на продаж: +{v}%")
 
+    def use_mode(self, m, combo=False):
+        """Включить параметры стратегии m (комбо: на время работы с её монетой; бот ходит одним потоком)."""
+        global MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG, POS
+        MODE = m
+        LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[m]
+        if combo and m in COMBO_POS:
+            POS, MAX_SLOTS, PER_STEP = Decimal(COMBO_POS[m]), COMBO_SLOTS, 4
+        elif m == "combo":
+            POS = Decimal(5)
+
     def set_mode(self, m):
         """Режим выбирается перед запуском (пока бот стоит)."""
-        global MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG
+        global POS, MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG
         with self.lock:
             if self.st["enabled"] or m not in MODES or m == MODE:
                 return
@@ -445,8 +459,11 @@ class ShortBot:
             self.st.pop("first", None)           # у каждого режима свои значения по умолчанию
             self.st.pop("tp", None)              # у каждого режима свой тейк по умолчанию
             self.st["mode"] = m
+            if m == "combo":
+                POS = Decimal(5)
+                self.st["pos"] = 5
             self.save()
-        self.say("режим: " + ("⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
+        self.say("режим: " + ("🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -581,6 +598,16 @@ class ShortBot:
                              {"category": "linear", "symbol": sym, "interval": "1", "limit": n}).get("list", [])
 
     def candidates(self):
+        """Кэш списка по режимам: в комбо каждая стратегия берёт свой список."""
+        c = self.__dict__.setdefault("_sc", {})
+        if MODE in c and time.time() - c[MODE][0] < 60:
+            return c[MODE][1]
+        self._scan_t = 0
+        r = self._candidates()
+        c[MODE] = (time.time(), r)
+        return r
+
+    def _candidates(self):
         """Для шорта: самые подвижные за 30 минут, кроме тех, что сейчас пампят."""
         if time.time() - self._scan_t < 60:
             return self._scan
@@ -688,12 +715,12 @@ class ShortBot:
         self.forget("slots", sym, cool)
         self.say(f"{sym}: {why}")
         if slot.get("had"):
-            self.report(sym, slot.get("born") or slot.get("t", 0))
+            self.report(sym, slot.get("born") or slot.get("t", 0), slot.get("strat") or (MODE if MODE != "combo" else "fast"))
 
     def closed(self, params):
         return self.pages("/v5/position/closed-pnl", dict({"category": "linear", "limit": 100}, **params))
 
-    def report(self, sym, since):
+    def report(self, sym, since, strat=None):
         """Записать в журнал, чем кончилась монета."""
         try:
             rows = self.closed({"symbol": sym, "startTime": int((since - 2) * 1000)})
@@ -702,6 +729,13 @@ class ShortBot:
         if rows:
             total = sum(float(r.get("closedPnl") or 0) for r in rows)
             self.say(f"{sym}: результат угоди {total:+.4f} USDT (закриттів: {len(rows)})")
+            if strat:
+                with self.lock:
+                    cut = time.time() - 14 * 86400
+                    lst = self.st.setdefault("stats", {}).setdefault(strat, [])
+                    lst.append([int(time.time()), round(total, 4)])
+                    self.st["stats"][strat] = [r for r in lst if r[0] >= cut][-3000:]
+                    self.save()
 
     def btc5(self):
         """BTCUSDT, свечи 5 минут за сутки (для графика рядом с доходом)."""
@@ -1049,7 +1083,7 @@ class ShortBot:
 
     def working(self):
         """Занятые рабочие места: замки своих мест не занимают."""
-        return sum(1 for x in self.st["slots"].values() if not x.get("lock")) + len(self.st["trig"])
+        return sum(1 for x in self.st["slots"].values() if not x.get("lock") and (x.get("strat") or MODE) == MODE) + len(self.st["trig"])
 
     def expo_check(self, positions, equity):
         """Быстрый режим: считаем реально открытые шорты; при превышении 5× счёта новые входы не допускаем
@@ -1069,6 +1103,17 @@ class ShortBot:
                          f"Нові входи зупинено, заявки без позиції зняті.")
 
     def fill_slots(self, orders, positions, budget, available):
+        if self.st.get("mode") == "combo":
+            try:
+                for strat in COMBO:
+                    self.use_mode(strat, True)
+                    self._fill(orders, positions, budget, available)
+            finally:
+                self.use_mode("combo")
+            return
+        self._fill(orders, positions, budget, available)
+
+    def _fill(self, orders, positions, budget, available):
         if TRIG and getattr(self, "expo_full", False):
             return
         used = sum((Decimal(x["margin"]) for x in self.st["slots"].values()), Decimal(0))
@@ -1093,7 +1138,7 @@ class ShortBot:
                 if not self.plan(sym):
                     continue
                 with self.lock:             # сначала запоминаем монету, потом ставим ордера
-                    slot = self.st["slots"][sym] = {"margin": str(margin), "t": now, "low": "0"}
+                    slot = self.st["slots"][sym] = {"margin": str(margin), "t": now, "low": "0", "strat": MODE}
                     self.save()
                 self.place_grid(sym, slot)
                 self.save()
@@ -1237,11 +1282,20 @@ class ShortBot:
         if self.st["enabled"]:
             budget = self.budget = equity * USE
             self.expo_check(positions, equity)
-            for sym, slot in list(self.st["slots"].items()):
-                try:
-                    self.manage(sym, slot, orders.get(sym, []), positions.get(sym, {}))
-                except (BybitError, KeyError) as e:
-                    self.say(f"{sym}: {e}")
+            combo = self.st.get("mode") == "combo"
+            try:
+                for sym, slot in list(self.st["slots"].items()):
+                    try:
+                        if combo:
+                            if not slot.get("strat"):
+                                slot["strat"] = "fast"
+                            self.use_mode(slot["strat"], True)
+                        self.manage(sym, slot, orders.get(sym, []), positions.get(sym, {}))
+                    except (BybitError, KeyError) as e:
+                        self.say(f"{sym}: {e}")
+            finally:
+                if combo:
+                    self.use_mode("combo")
             self.fill_slots(orders, positions, budget, available)
             self.old_triggers(orders, positions)
             self.unhedge(orders, positions)
@@ -1261,7 +1315,12 @@ class ShortBot:
             p = positions.get(sym, {}).get(LONG)
             if p:
                 rows.append({"symbol": sym, "text": "памп, лонг " + p["size"], "pnl": float(p.get("unrealisedPnl") or 0)})
-        now = [self.describe(sym, slot, orders.get(sym, []), positions.get(sym, {})) for sym, slot in self.st["slots"].items()]
+        now, unreal = [], {}
+        for sym, slot in self.st["slots"].items():
+            d = self.describe(sym, slot, orders.get(sym, []), positions.get(sym, {}))
+            d["strat"] = slot.get("strat") or ("fast" if self.st.get("mode") == "combo" else MODE)
+            unreal[d["strat"]] = unreal.get(d["strat"], 0.0) + d["pnl"]
+            now.append(d)
         for sym in self.st["trig"]:
             p = positions.get(sym, {}).get(LONG)
             if p:
@@ -1269,7 +1328,7 @@ class ShortBot:
                 now.append({"symbol": sym, "title": "лонг на пампі, тягнеться трейлінгом", "pnl": float(p.get("unrealisedPnl") or 0),
                             "lines": [f"Куплено {p['size']} по {p['avgPrice']}" + (f", зараз ціна {mark}" if mark else ""),
                                       f"Трейлінг-стоп: вихід, коли ціна відкотиться від максимуму на {dist or '1%'}"]})
-        self.view = {"equity": float(equity), "positions": rows, "now": now,
+        self.view = {"equity": float(equity), "positions": rows, "now": now, "unreal": unreal,
                      "available": float(available), "checked": int(time.time()),
                      "armed": sum(1 for t in self.st["trig"].values() if not t.get("had"))}
 
@@ -1345,14 +1404,32 @@ class ShortBot:
         finally:
             self.test.update(running=False, progress="")
 
+    def stats(self):
+        now, out = time.time(), []
+        unreal = self.view.get("unreal", {})
+
+        def agg(x):
+            return {"n": len(x), "pnl": round(sum(r[1] for r in x), 4), "win": sum(1 for r in x if r[1] > 0),
+                    "minus": round(sum(r[1] for r in x if r[1] <= 0), 4)}
+        for s_ in COMBO:
+            rows = (self.st.get("stats") or {}).get(s_, [])
+            d = [r for r in rows if r[0] >= now - 86400]
+            span = max(1.0, min(24.0, (now - min(r[0] for r in d)) / 3600)) if d else 1.0
+            a = agg(d)
+            out.append({"s": s_, "d": a, "all": agg(rows), "per_hour": round(a["pnl"] / span, 4), "open": round(unreal.get(s_, 0.0), 4)})
+        return out
+
     def status(self):
+        base = self.st.get("mode") if self.st.get("mode") in MODES else "grid"
         eq, start = self.view["equity"], self.st.get("start_equity")
         day = self.st.get("day_equity")
         return {"note": self.note, "now": self.view.get("now", []), "checked": self.view.get("checked"),
                 "available": self.view.get("available"), "day_start": float(day) if day else None,
                 "locked": bool(self.st.get("locked")),
                 "limit": float(Decimal(day) * (1 - DAY_LOSS)) if day else None,
-                "enabled": self.st["enabled"], "slots": MAX_SLOTS, "mode": MODE, "first": float(FIRST * 100), "tp": float(TP * 100), "pos": int(POS), "pos_choices": list(POS_CHOICES),
+                "enabled": self.st["enabled"], "slots": COMBO_SLOTS * 3 if base == "combo" else MAX_SLOTS, "mode": base,
+                "first": 3.0 if base == "combo" else float(FIRST * 100), "tp": 3.0 if base == "combo" else float(TP * 100),
+                "pos": 5 if base == "combo" else int(POS), "stats": self.stats(), "pos_choices": list(POS_CHOICES),
                 "closing": not self.st["enabled"] and bool(self.st["slots"] or self.st["trig"]),
                 "equity": eq, "result": eq - float(start) if eq is not None and start else None,
                 "positions": self.view["positions"], "armed": self.view["armed"],
@@ -1383,7 +1460,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 #go{width:100%;padding:13px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer}#go:disabled{opacity:.5}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
-<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="grid">Сітка</option><option value="fast">⚡ Скальпінг</option><option value="ultra">⚡⚡ Ультра-тейки</option></select></div>
+<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="grid">Сітка</option><option value="fast">⚡ Скальпінг</option><option value="ultra">⚡⚡ Ультра-тейки</option><option value="combo">🧪 Комбо</option></select></div>
 <button id="b" disabled>…</button>
 <div id="pw" style="margin:6px 0"><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.5">+0.5%</option><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Тейк (нижче середньої): <select id="tp" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.3">0.3%</option><option value="0.5">0.5%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="3">3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
@@ -1398,7 +1475,10 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-pnl">Дохід</button><button id="t-hist">Угоди 24 год</button><button id="t-test">Перевірка</button></nav>
 <section id="p-now"></section><section id="p-log" hidden></section><section id="p-pnl" hidden></section><section id="p-hist" hidden></section><section id="p-test" hidden></section>
 </main><script>
-const $=i=>document.getElementById(i);let S=null,tab="now";const OPEN=new Set(),LD={},PS={};
+const $=i=>document.getElementById(i);let S=null,tab="now";const OPEN=new Set(),LD={},PS={},SN={grid:"🟦 Сітка",fast:"⚡ Скальпінг",ultra:"⚡⚡ Ультра"},SI={grid:"🟦",fast:"⚡",ultra:"⚡⚡"};
+function statsCard(){const st=S&&S.stats||[];if(!st.some(x=>x.all.n||x.open))return null;const rk=[...st].sort((a,b)=>b.d.pnl-a.d.pnl),best=rk[0].d.n?rk[0].s:"",c=el("div",undefined,"card");c.append(el("div","Стратегії: хто заробляє краще","head"));
+ for(const x of rk){const L=el("div");L.style.margin="6px 0";L.textContent=(x.s===best?"🏆 ":"")+SN[x.s]+": 24 год "+sign(x.d.pnl)+" USDT, угод "+x.d.n+(x.d.n?", плюсових "+Math.round(x.d.win/x.d.n*100)+"%":"")+", ≈"+sign(x.per_hour)+"/год, мінуси "+sign(x.d.minus)+" · всього "+sign(x.all.pnl)+" ("+x.all.n+") · відкриті зараз "+sign(x.open);c.append(L)}
+ c.append(el("div","Рахується по закритих циклах монети (тейк або замок), комісії враховані. «Відкриті зараз» — ще не закриті позиції.","why"));return c}
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
 const sign=(v,d=2)=>(v>0?"+":"")+v.toFixed(d), tone=v=>v>0?"plus":v<0?"minus":"";
 const when=t=>new Date(t*1000).toLocaleString("uk-UA",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"});
@@ -1421,7 +1501,8 @@ function show(){posUi();const b=$("b");b.disabled=!!S.blocked||S.closing;b.class
  const p=$("p-now");p.textContent="";
  if(S.note)p.append(card("Що відбувається","","",[S.note],S.checked?"остання перевірка біржі: "+when(S.checked):""));
  if(S.armed)p.append(card("Старі тригери","","",["знімаю, залишилось "+S.armed]));
- const add=c=>{const k=card(c.symbol+" · "+c.title,c.pnl?sign(c.pnl,3):"",tone(c.pnl),c.lines);
+ const sc=statsCard();if(sc&&S.mode==="combo")p.append(sc);
+ const add=c=>{const k=card((c.strat?(SI[c.strat]||"")+" ":"")+c.symbol+" · "+c.title,c.pnl?sign(c.pnl,3):"",tone(c.pnl),c.lines);
   if(c.lock){if(c.sig)k.style.borderColor=c.sig>1?"#ff7b86":"#e0a526";const o=OPEN.has(c.symbol),bt=el("button",(o?"▼ ":"▶ ")+"Графік: ціна, OI, CVD");bt.style.cssText="margin-top:8px;width:100%;padding:9px;border-radius:10px;border:1px solid #2a3142;background:#1a2030;color:#e6e9ef;font-size:15px";
    const bx=el("div");bt.onclick=()=>{if(OPEN.has(c.symbol))OPEN.delete(c.symbol);else OPEN.add(c.symbol);show()};k.append(bt,bx);if(o)lkLoad(c.symbol,bx)}
   p.append(k)};
@@ -1475,6 +1556,7 @@ function barsSvg(h){const W=600,H=190,L=46,R=8,T=16,B=22,hs=h.hours,mx=Math.max(
 async function showPnl(p,h){await loadBtc();p.textContent="";const total=h.plus+h.minus,hr=h.hour;
  p.append(card("За останню годину",sign(hr.pnl)+" USDT",tone(hr.pnl),["угод: "+hr.n]));
  p.append(card("За 24 години",sign(total)+" USDT",tone(total),["середнє за годину: "+sign(h.per_hour)+" USDT (за "+h.span_h.toFixed(1)+" год)","угод: "+h.count+", з прибутком: "+h.wins+" · комісії вже враховані"]));
+ const sc=statsCard();if(sc)p.append(sc);
  if(BTCD.length){const cb=el("div",undefined,"card");cb.append(el("div","Дохід і біткоїн разом","head"));cb.append(comboEl(h));p.append(cb)}
  const c1=el("div",undefined,"card");c1.append(el("div","Накопичений дохід за 24 год, USDT","head"));const d1=el("div");d1.innerHTML=curveSvg(h);c1.append(d1);
  c1.append(el("div","Кожен злам лінії вниз — збиткова угода, підйом — прибуткова.","why"));p.append(c1);
@@ -1549,7 +1631,7 @@ $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і 
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("tp").onchange=()=>{$("tp").dataset.touched="1"};
 $("first").onchange=()=>{$("first").dataset.touched="1"};
-$("mode").onchange=()=>{$("mode").dataset.touched="1";const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"]}[$("mode").value];
+$("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"]}[$("mode").value];
  $("first").value=d[0];$("tp").value=d[1];$("first").dataset.touched="1";$("tp").dataset.touched="1"};
 $("pos").onchange=()=>{$("pos").dataset.touched="1"};
 poll();hourLine();setInterval(hourLine,30000);setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
