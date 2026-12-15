@@ -258,7 +258,9 @@ EXIT_OI = Decimal("-0.003")    # …и открытый интерес за 15 �
 PUMP_TRAIL = Decimal("0.025")   # ультра: трейлинг на лонг-ноге замка — тянется за пампом вверх, закрывается на развороте (2.5% от макс.)
 TRAIL = Decimal("0.025")       # трейлинг-стоп на шорте: 1.2% от цены
 NO_LOCK = True                 # без замков и якорей: на каждом шорте стоп SHORT_STOP над средней входа, монеты с ростом за час ≥ HOUR_PUMP на паузе
-SHORT_STOP = Decimal("0.025")  # стоп-маркет шорта: 2.5% выше средней цены входа
+SHORT_STOP = Decimal("0.025")  # мягкий стоп шорта: цена выше средней входа на 2.5% и не возвращалась SOFT_SEC — закрываем по рынку
+SOFT_SEC = 35 * 60             # выдержка мягкого стопа (ложные проколы не выбивают)
+EMERG_STOP = Decimal("0.075")  # аварийный стоп-маркет на бирже: 7.5% над средней — закрытие сразу, без выдержки
 HOUR_PUMP = 3.0                # монета выросла за час на столько % и больше — заявок не ставим, снимаем
 LEG_STOP = Decimal("0.05")     # человек закрыл одну сторону замка — стоп на оставшуюся: 5% от цены
 TRIG_TRAIL = Decimal("0.01")   # трейлинг 1% для лонга, оставшегося без шорта
@@ -992,13 +994,26 @@ class ShortBot:
     def short_stop(self, sym, slot, short):
         """Стоп-маркет на всю позицию шорта: SHORT_STOP выше средней входа, но раньше ликвидации. Пересчёт при смене средней."""
         avg = Decimal(short["avgPrice"])
+        soft = avg * (1 + SHORT_STOP)
+        pr = self.api.price(sym)
+        if pr < soft:
+            if slot.pop("above", None):
+                self.save()
+        else:
+            if not slot.get("above"):
+                slot["above"] = time.time()
+                self.save()
+            elif time.time() - slot["above"] >= SOFT_SEC:
+                self.order("x", sym, "Buy", Decimal(short["size"]), SHORT, reduce_only=True)
+                slot["closed"] = True
+                return self.say(f"{sym}: ціна вище {soft:.6g} вже {SOFT_SEC // 60} хв без повернення, закриваю шорт {short['size']} по ринку")
         if slot.get("sl_avg") and abs(avg / Decimal(slot["sl_avg"]) - 1) < Decimal("0.0005") and Decimal(short.get("stopLoss") or "0") > 0:
             return
         if time.time() - slot.get("sl_try", 0) < 10:
             return
         slot["sl_try"] = time.time()
         tick = self.tick_of(sym)
-        stop = avg * (1 + SHORT_STOP)
+        stop = avg * (1 + EMERG_STOP)
         liq = Decimal(short.get("liqPrice") or "0")
         if 0 < liq * (1 - STEP) < stop:
             stop = liq * (1 - STEP)
@@ -1013,7 +1028,7 @@ class ShortBot:
                                                 "stopLoss": str(stop), "slTriggerBy": "LastPrice", "slOrderType": "Market"}, ("34040",))
         slot["sl"], slot["sl_avg"] = str(stop), str(avg)
         self.save()
-        self.say(f"{sym}: стоп шорта {stop} ({SHORT_STOP * 100:.1f}% над входом {avg})")
+        self.say(f"{sym}: аварійний стоп {stop} ({EMERG_STOP * 100:.1f}% над входом {avg}); м'який {SHORT_STOP * 100:.1f}% з витримкою {SOFT_SEC // 60} хв")
 
     def manage(self, sym, slot, orders, pos):
         mine = [o for o in orders if str(o.get("orderLinkId") or "").startswith(PREFIX)]
