@@ -232,7 +232,7 @@ MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.97"), 100, 10,
          "wide": (4, Decimal("0.005"), Decimal("0.005"), Decimal("0.97"), 20, 5, None, Decimal("0.03"), True),
          "combo": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 90, 12, None, Decimal("0.08"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
-AUTO_P = {"levels": 3, "first": 1.0, "step": 1.0, "tp": 0.5, "soft": 2.5, "hold": 35, "emerg": 7.5, "trail": None, "pump": 3.0}   # параметри режиму «Авто»: їх підбирає лабораторія (вкладка «Лаб»)
+AUTO_P = {"levels": 3, "first": 1.0, "step": 1.0, "tp": 0.5, "soft": 2.5, "hold": 35, "emerg": 7.5, "trail": None, "pump": 3.0, "entry": "pullback"}   # параметри режиму «Авто»: їх підбирає лабораторія (вкладка «Лаб»)
 LAB = None
 
 
@@ -1760,7 +1760,7 @@ function showTest(p,j){p.textContent="";const go=el("button",j.running?"Раху
  for(const r of [...R.rows].sort((a,b)=>b.total-a.total).filter((r,i)=>i<10||isNow(r)))p.append(card("тейк "+pct(r.tp)+" · якір "+pct(r.gap)+(isNow(r)?" (зараз)":""),sign(r.total),tone(r.total),
   ["тейків: "+r.takes+" ("+sign(r.take_sum)+")","замків: "+r.locks+" ("+sign(-r.lock_sum)+")","відкритих шортів у кінці: "+r.open_n+" ("+sign(r.open_sum)+")",
    "перша половина тижня "+sign(r.first)+" · друга "+sign(r.second)]))}
-function labTxt(p){return p.levels+" рівн. · перший +"+p.first+"% · крок "+p.step+"% · тейк "+p.tp+"% · м'який стоп "+p.soft+"% після "+p.hold+" хв · аварійний "+p.emerg+"% · "+(p.trail?"трейлінг "+p.trail[1]+"% від "+p.trail[0]+"%":"без трейлінгу")+" · пауза пампу "+(p.pump?"+"+p.pump+"%/год":"вимкнена")}
+function labTxt(p){return (p.entry==="break"?"ПРОБІЙ · ":"ВІДКАТ · ")+p.levels+" рівн. · перший +"+p.first+"% · крок "+p.step+"% · тейк "+p.tp+"% · м'який стоп "+p.soft+"% після "+p.hold+" хв · аварійний "+p.emerg+"% · "+(p.trail?"трейлінг "+p.trail[1]+"% від "+p.trail[0]+"%":"без трейлінгу")+" · пауза пампу "+(p.pump?"+"+p.pump+"%/год":"вимкнена")}
 function labM(m){return m?"підбір "+sign(m.tr.pnl)+"% ("+m.tr.n+" угод) · перевірка "+sign(m.va.pnl)+"% ("+m.va.n+" угод) · просадка "+m.va.dd.toFixed(2)+"% · прибуткових "+m.va.win+"% · найгірша "+m.va.worst.toFixed(2)+"%":"ще не пораховано"}
 async function labPost(b){await fetch("/api/lab",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});more()}
 function labBtn(text,fn){const b=el("button",text);b.style.cssText="width:100%;padding:11px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer";b.onclick=fn;return b}
@@ -1784,6 +1784,8 @@ function showLab(p,j){p.textContent="";
  p.append(el("div","Режим «Авто» вибирається у списку режимів угорі. Інші режими лабораторія не чіпає. Автозастосування: лідер має 3 рази поспіль лишитись у плюсі на свіжих свічках, бути на 15% кращим за поточні параметри, не частіше разу на 6 годин."+(j.next_apply?" До наступного можливого застосування: "+Math.ceil(j.next_apply/60)+" хв.":""),"mut"));
  if(j.live)p.append(card("Зараз у режимі Авто","","",[labTxt(j.live.p),labM(j.live.m)]));
  if(j.curves&&j.curves.length&&j.curves[0].v.length)p.append(labChart(j.curves,j.split));
+ if(j.by_entry&&j.by_entry.pullback&&j.by_entry.break){const a=j.by_entry.pullback,c=j.by_entry.break,w=c.m.score>a.m.score?"пробій":"відкат";
+  p.append(card("Відкат проти пробою",w+" кращий","",["відкат (Sell вище ціни): "+labM(a.m),"пробій (Sell нижче ціни): "+labM(c.m)],"Порівняння найкращих комбінацій кожного типу входу за однією метрикою (менша з двох швидкостей прибутку мінус штраф за просадку). На реалі бот уміє тільки відкат; пробій поки лише в тестах."))}
  p.append(el("h3","Найкращі комбінації"));
  if(!j.top.length)p.append(el("p","Ще перебираю, перші результати за кілька хвилин.","mut"));
  j.top.forEach((r,i)=>{const c=card("№"+(i+1),sign(r.m.va.pnl)+"%",tone(r.m.va.pnl),[labTxt(r.p),labM(r.m)]);c.append(labBtn("Віддати режиму Авто",()=>{if(confirm("Поставити ці параметри в режим Авто?"))labPost({apply:i})}));p.append(c)});

@@ -26,12 +26,14 @@ SPACE = {
     "emerg": (5.0, 6.0, 7.5, 10.0),
     "trail": (None, (0.5, 0.3), (0.5, 0.5), (1.0, 0.3), (1.0, 0.5), (1.0, 1.0), (1.5, 0.5)),
     "pump": (0.0, 2.0, 3.0, 5.0),
+    "entry": ("pullback", "break"),     # відкат: Sell-тригери ВИЩЕ ціни (ловимо відскок); пробій: Sell-стопи НИЖЧЕ ціни (входимо, коли ціна пробила вниз)
 }
 KEYS = tuple(SPACE)
 
 
 def norm(p):
     p = dict(p)
+    p.setdefault("entry", "pullback")
     p["trail"] = tuple(p["trail"]) if p.get("trail") else None
     if p["soft"] >= p["emerg"]:                        # м'який стоп має бути ближче за аварійний
         p["soft"] = max(x for x in SPACE["soft"] if x < p["emerg"])
@@ -60,6 +62,7 @@ def simulate(cs, p, lo=0, hi=None):
     L = p["levels"]
     first, step, tp, soft, em = p["first"] / 100, p["step"] / 100, p["tp"] / 100, p["soft"] / 100, p["emerg"] / 100
     hold, trail, pump = p["hold"], p["trail"], p["pump"] / 100
+    brk = p.get("entry") == "break"
     offs = [first + step * (2 ** k - 1) for k in range(L)]
     part = 100.0 / L
     out = []
@@ -75,15 +78,15 @@ def simulate(cs, p, lo=0, hi=None):
         newfill = False
         for k in range(L):
             if not filled[k]:
-                lv = ref * (1 + offs[k])
-                if h >= lv:
+                lv = ref * (1 - offs[k]) if brk else ref * (1 + offs[k])
+                if (l <= lv) if brk else (h >= lv):
                     filled[k] = True
                     nfill += 1
                     newfill = True
                     qty += part / lv
                     notional += part
         if not nfill:
-            if c < ref * 0.994:                           # ціна пішла вниз — сітка переставляється
+            if (c > ref * 1.006) if brk else (c < ref * 0.994):     # ціна пішла від сітки — вона переставляється
                 ref = c
             continue
         avg = notional / qty
@@ -93,7 +96,8 @@ def simulate(cs, p, lo=0, hi=None):
             lowest = min(lowest, l)
         ex, fee = None, FEE_TAKER
         emp = avg * (1 + em)
-        if h >= emp:
+        hh = c if (newfill and brk) else h               # у свічці входу на пробій максимум міг бути до входу
+        if hh >= emp:
             ex = emp * (1 + SLIP_EMERG)
         else:
             if trail and lowest <= avg * (1 - trail[0] / 100) and h >= lowest * (1 + trail[1] / 100) and not newfill:
@@ -235,7 +239,7 @@ class Lab:
 
     def safe_best(self):
         """Найкраща комбінація з аварійним стопом не далі SAFE_EMERG."""
-        top = [e for e in self.best(30) if e["p"]["emerg"] <= SAFE_EMERG]
+        top = [e for e in self.best(60) if e["p"]["emerg"] <= SAFE_EMERG and e["p"]["entry"] == "pullback"]
         return top[0] if top else None
 
     def first_pick(self):
@@ -249,7 +253,7 @@ class Lab:
 
     def checkpoint(self):
         """Після оновлення свічок: чи лишився попередній лідер у плюсі на свіжих даних; чи час віддати його на реал."""
-        top = [e for e in self.best(15) if e["p"]["emerg"] <= SAFE_EMERG][:1]     # автоматично віддаємо тільки з аварійним стопом не далі 7.5%
+        top = [e for e in self.best(60) if e["p"]["emerg"] <= SAFE_EMERG and e["p"]["entry"] == "pullback"][:1]     # автоматично віддаємо тільки з аварійним стопом не далі 7.5%
         if self.prev_best is not None:
             e = self.archive.get(self.prev_best)
             ok = bool(e and e.get("m") and e["m"]["score"] > 0 and e["m"]["va"]["pnl"] > 0 and e["m"]["tr"]["pnl"] > 0)
@@ -268,6 +272,8 @@ class Lab:
 
     def apply(self, p, how):
         p = norm(p)
+        if p["entry"] != "pullback":
+            return self.say("🧪 лабораторія: вхід на пробій поки що тільки в тестах, на реал бот його не вміє. Параметри не змінено")
         self.on_apply(p)
         self.last_apply = time.time()
         self.applied.append({"t": int(time.time()), "p": p, "how": how})
@@ -320,6 +326,10 @@ class Lab:
     # ---------- для сторінки ----------
     def status(self):
         rows = [{"p": e["p"], "m": e["m"]} for e in self.best(8)]
+        by = {}
+        for e in self.best(80):
+            by.setdefault(e["p"]["entry"], e)
+        by_entry = {k: {"p": v["p"], "m": v["m"]} for k, v in by.items()}
         curves = []
         if self.data:
             try:
@@ -329,7 +339,7 @@ class Lab:
                 curves = []
         return {"msg": self.msg, "coins": len(self.coins), "age": int(time.time() - self.data_t) if self.data_t else None,
                 "rounds": self.rounds, "tested": self.tested, "auto": self.auto, "streak": self.streak, "need": STREAK_NEED,
-                "live": {"p": norm(self.live_params()), "m": self.live_m}, "top": rows, "curves": curves, "split": TRAIN_SHARE, "applied": self.applied[-5:],
+                "live": {"p": norm(self.live_params()), "m": self.live_m}, "top": rows, "by_entry": by_entry, "curves": curves, "split": TRAIN_SHARE, "applied": self.applied[-5:],
                 "next_apply": max(0, int(APPLY_COOL - (time.time() - self.last_apply))) if self.last_apply else 0}
 
 
@@ -360,5 +370,5 @@ def curve(data, p, nb=48):
 
 def describe(p):
     t = f"трейлінг {p['trail'][1]}% з {p['trail'][0]}%" if p.get("trail") else "без трейлінгу"
-    return (f"{p['levels']} рівнів, перший +{p['first']}%, крок {p['step']}%, тейк {p['tp']}%, м'який стоп {p['soft']}% "
+    return (("пробій (Sell-стопи нижче ціни), " if p.get("entry") == "break" else "відкат (Sell-тригери вище ціни), ") + f"{p['levels']} рівнів, перший +{p['first']}%, крок {p['step']}%, тейк {p['tp']}%, м'який стоп {p['soft']}% "
             f"після {p['hold']} хв, аварійний {p['emerg']}%, {t}, пауза пампу {'+' + str(p['pump']) + '%/год' if p['pump'] else 'вимкнена'}")
