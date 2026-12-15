@@ -14,6 +14,7 @@ TRAIN_SHARE = 0.6           # перша частина свічок — під�
 STREAK_NEED = 3             # скільки поспіль свіжих вікон лідер має лишатись у плюсі, щоб віддати його на реал
 APPLY_COOL = 6 * 3600       # не частіше разу на 6 годин
 SAFE_EMERG = 7.5            # автозастосування: аварійний стоп не далі за 7.5% (10% лише вручну)
+LIVE_ENTRIES = ("pullback", "break")     # типи входу, які бот уміє на реалі
 MARGIN = 1.15               # новий має бути на 15% кращим за поточні параметри
 
 SPACE = {
@@ -260,7 +261,7 @@ class Lab:
 
     def safe_best(self):
         """Найкраща комбінація з аварійним стопом не далі SAFE_EMERG."""
-        top = [e for e in self.best(60) if e["p"]["emerg"] <= SAFE_EMERG and e["p"]["entry"] == "pullback"]
+        top = [e for e in self.best(60) if e["p"]["emerg"] <= SAFE_EMERG and e["p"]["entry"] in LIVE_ENTRIES]
         return top[0] if top else None
 
     def first_pick(self):
@@ -274,7 +275,7 @@ class Lab:
 
     def checkpoint(self):
         """Після оновлення свічок: чи лишився попередній лідер у плюсі на свіжих даних; чи час віддати його на реал."""
-        top = [e for e in self.best(60) if e["p"]["emerg"] <= SAFE_EMERG and e["p"]["entry"] == "pullback"][:1]     # автоматично віддаємо тільки з аварійним стопом не далі 7.5%
+        top = [e for e in self.best(60) if e["p"]["emerg"] <= SAFE_EMERG and e["p"]["entry"] in LIVE_ENTRIES][:1]     # автоматично віддаємо тільки з аварійним стопом не далі 7.5%
         if self.prev_best is not None:
             e = self.archive.get(self.prev_best)
             ok = bool(e and e.get("m") and e["m"]["score"] > 0 and e["m"]["va"]["pnl"] > 0 and e["m"]["tr"]["pnl"] > 0)
@@ -293,8 +294,8 @@ class Lab:
 
     def apply(self, p, how):
         p = norm(p)
-        if p["entry"] != "pullback":
-            return self.say("🧪 лабораторія: цей тип входу (пробій / в обидва боки) поки що тільки в тестах, на реал бот його не вміє. Параметри не змінено")
+        if p["entry"] not in LIVE_ENTRIES:
+            return self.say("🧪 лабораторія: режим «в обидва боки» поки що тільки в тестах, на реал бот його не вміє. Параметри не змінено")
         self.on_apply(p)
         self.last_apply = time.time()
         self.applied.append({"t": int(time.time()), "p": p, "how": how})

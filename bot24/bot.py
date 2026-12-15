@@ -646,6 +646,10 @@ class ShortBot:
         c[MODE] = (time.time(), r)
         return r
 
+    def brk(self):
+        """Вход на пробой (режим «Авто»): Sell-стопы НИЖЕ цены, срабатывают при падении, по рынку."""
+        return MODE == "auto" and AUTO_P.get("entry") == "break"
+
     def pump_lim(self):
         """Порог паузы на пампе, % за час; в режиме «Авто» — из лаборатории (0 = пауза выключена)."""
         return (AUTO_P["pump"] or 1e9) if MODE == "auto" else HOUR_PUMP
@@ -685,7 +689,9 @@ class ShortBot:
                         continue
                     rng = (hi / lo - 1) * 100
                     # тренд вниз: за сутки минус и за час не растёт; запас хода: суточный размах хватает на 1.5% с запасом
-                    if MODE in ("wide", "auto"):       # самая подвижная монета, которая прямо сейчас не пампит
+                    if MODE == "auto" and AUTO_P.get("entry") == "break":     # пробой: рухливі монети, що зараз не ростуть
+                        ok = last <= prev1h and rng >= 8
+                    elif MODE in ("wide", "auto"):       # самая подвижная монета, которая прямо сейчас не пампит
                         ok = last <= prev1h * 1.02 and rng >= 8
                     elif MODE == "ultra":      # защита от пампа на входе: не берём растущие и «горячие» монеты
                         ok = chg <= 0 and last <= prev1h and rng >= ULTRA_RANGE
@@ -728,7 +734,7 @@ class ShortBot:
         rows = []
         for n in range(LEVELS):
             off = Decimal(str(AUTO_P["step"])) / 100 * (2 ** n - 1) if MODE == "auto" else WIDE_STEP * (2 ** n - 1) if MODE == "wide" else FAST_OFFS[n] if MODE == "fast" and n < len(FAST_OFFS) else GRID * (2 ** n - 1)
-            price = q(ask * (1 + FIRST + off), tick, up=True)
+            price = q(ask * (1 - FIRST - off), tick) if self.brk() else q(ask * (1 + FIRST + off), tick, up=True)
             qty = q(POS / LEVELS / price, step) if MODE != "wide" else q(POS * WIDE_LOT ** n / sum(WIDE_LOT ** k for k in range(LEVELS)) / price, step)
             floor = max(Decimal(lot.get("minOrderQty") or "0"), q(Decimal(lot.get("minNotionalValue") or "5") / price, step, up=True))
             if qty < floor and floor <= qty * Decimal("1.25") + step:     # чуть не дотянули до минимума биржи: берём минимальный лот (до +25%)
@@ -757,7 +763,10 @@ class ShortBot:
         if not NO_LOCK:
             self.anchor(sym, sum(qty for _, qty in rows), top)       # якорь раньше сетки: без защиты не продаём
         for price, qty in rows:
-            if TRIG:                             # Sell тригером: маржа нужна, только когда сработал
+            if TRIG and self.brk():              # пробой: Sell-стоп ниже цены, при падении до уровня — вход по рынку
+                self.order("g", sym, "Sell", qty, SHORT, None,
+                           triggerPrice=str(price), triggerDirection=2, triggerBy="LastPrice")
+            elif TRIG:                             # Sell тригером: маржа нужна, только когда сработал
                 self.order("g", sym, "Sell", qty, SHORT, price, tif="GTC",
                            triggerPrice=str(price), triggerDirection=1, triggerBy="LastPrice")
             else:
@@ -1225,7 +1234,11 @@ class ShortBot:
                 return self.drop(sym, f"сітку не виставлено: {e}")
         if time.time() - slot.get("t", 0) > IDLE_SEC:
             return self.drop(sym, "немає угод 15 хв — беру іншу монету")
-        if self.api.price(sym) < Decimal(slot["low"]) * (1 - FIRST - FOLLOW):
+        if self.brk():                                 # пробой: сетка ниже цены, переставляем, когда цена ушла вверх
+            if self.api.price(sym) > Decimal(slot["low"]) / (1 - FIRST) * (1 + FOLLOW):
+                self.cancel(sym, sells + anchors + dcas)
+                self.say(f"{sym}: ціна пішла вгору, переставляю сітку під пробій")
+        elif self.api.price(sym) < Decimal(slot["low"]) * (1 - FIRST - FOLLOW):
             self.cancel(sym, sells + anchors + dcas)       # на следующей проверке сетка встанет у новой цены
             self.say(f"{sym}: ціна пішла вниз, переставляю сітку")
 
