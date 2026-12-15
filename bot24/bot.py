@@ -267,6 +267,9 @@ TRAIL = Decimal("0.025")       # трейлинг-стоп на шорте: 1.2%
 NO_LOCK = True                 # без замков и якорей: на каждом шорте стоп SHORT_STOP над средней входа, монеты с ростом за час ≥ HOUR_PUMP на паузе
 SHORT_STOP = Decimal("0.025")  # мягкий стоп шорта: цена выше средней входа на 2.5% и не возвращалась SOFT_SEC — закрываем по рынку
 SOFT_SEC = 35 * 60             # выдержка мягкого стопа (ложные проколы не выбивают)
+FLIP_SLIP = Decimal("0.004")   # «Широкая сетка»: лимит триггера разворота на 0.4% выше уровня, чтобы исполнился
+FLIP_TRAIL = Decimal("0.025")  # трейлинг на лонге после разворота: 2.5% от максимума
+FLIP_STOP = Decimal("0.05")    # жёсткий стоп на лонге после разворота: 5% ниже входа
 EMERG_STOP = Decimal("0.075")  # аварийный стоп-маркет на бирже: 7.5% над средней — закрытие сразу, без выдержки
 HOUR_PUMP = 3.0                # монета выросла за час на столько % и больше — заявок не ставим, снимаем
 LEG_STOP = Decimal("0.05")     # человек закрыл одну сторону замка — стоп на оставшуюся: 5% от цены
@@ -1056,7 +1059,7 @@ class ShortBot:
         """(мягкий стоп, выдержка сек, аварийный, трейлинг) — в режиме «Авто» из лаборатории."""
         if MODE == "auto":
             return (Decimal(str(AUTO_P["soft"])) / 100, int(AUTO_P["hold"]) * 60, Decimal(str(AUTO_P["emerg"])) / 100, AUTO_P["trail"])
-        return SHORT_STOP, SOFT_SEC, EMERG_STOP, None
+        return SHORT_STOP, (10 ** 9 if MODE == "wide" else SOFT_SEC), EMERG_STOP, None      # в «Широкой сетке» мягкий стоп заменён разворотом
 
     def short_stop(self, sym, slot, short):
         """Мягкий стоп (цена выше входа на SHORT_STOP и не возвращалась SOFT_SEC — закрыть по рынку) и аварийный стоп-маркет на бирже
@@ -1230,7 +1233,68 @@ class ShortBot:
         except (BybitError, KeyError) as e:
             return self.drop(sym, f"сітку не виставлено: {e}")
 
+    def flip_orders(self, sym, slot, short, mine, sells):
+        """«Широкая сетка»: стоп заменён разворотом. На уровне SHORT_STOP над средней два триггер-лимита: Buy reduce-only закрывает шорт
+        и Buy открывает лонг на тот же объём. Размер подгоняется под шорт при каждом новом входе сетки."""
+        tick = self.tick_of(sym)
+        size, avg = Decimal(short["size"]), Decimal(short["avgPrice"])
+        level = q(avg * (1 + SHORT_STOP), tick, up=True)
+        lim = q(level * (1 + FLIP_SLIP), tick, up=True)
+        for o in [o for o in sells if Decimal(o["price"]) >= level * Decimal("0.999")]:     # Sell выше разворота не нужны
+            self.cancel(sym, [o])
+            sells.remove(o)
+        fl = [o for o in mine if kind(o) in ("ss1f", "ss1n")]
+        ok = len(fl) == 2 and all(Decimal(o["qty"]) == size and abs(Decimal(o["triggerPrice"]) / level - 1) < Decimal("0.0005") for o in fl)
+        if ok:
+            return
+        price = self.api.price(sym)
+        self.cancel(sym, fl)
+        if price >= level:                          # уже выше уровня — разворачиваем сразу по рынку
+            self.order("x", sym, "Buy", size, SHORT, reduce_only=True)
+            self.order("n", sym, "Buy", size, LONG)
+            slot["flipset"] = time.time()
+            self.save()
+            return self.say(f"{sym}: ціна вже вище {level}, розворот по ринку: шорт {size} закрито, куплено лонг {size}")
+        for tag, idx, ro in (("f", SHORT, True), ("n", LONG, False)):
+            self.order(tag, sym, "Buy", size, idx, lim, reduce_only=ro, tif="GTC", triggerPrice=str(level), triggerDirection=1, triggerBy="LastPrice")
+        slot["flipset"] = slot.get("flipset") or time.time()
+        self.save()
+        self.say(f"{sym}: розворот на {level} (+{SHORT_STOP * 100:.1f}% над входом {avg}): закрити шорт {size} і купити лонг {size}, ліміт {lim}")
+
+    def flip_long(self, sym, slot, long_, short, mine):
+        """Лонг після разворота: старые заявки снять, поставить трейлинг (тянется за пампом) и жёсткий стоп."""
+        if short:                                    # на миг есть обе стороны: ждём закрытия шорта, при задержке закрываем сами
+            if time.time() - slot.get("flipset", 0) > 120 and not slot.get("fl_fix"):
+                slot["fl_fix"] = True
+                self.order("x", sym, "Buy", Decimal(short["size"]), SHORT, reduce_only=True)
+                self.say(f"{sym}: розворот затягнувся, закриваю шорт {short['size']} по ринку")
+            return
+        if slot.get("fl"):
+            return
+        slot["fl"] = True
+        self.cancel(sym, mine)
+        tick, price = self.tick_of(sym), self.api.price(sym)
+        avg = Decimal(long_["avgPrice"])
+        stop = avg * (1 - FLIP_STOP)
+        liq = Decimal(long_.get("liqPrice") or "0")
+        if liq > 0 and liq * (1 + STEP) > stop:
+            stop = liq * (1 + STEP)
+        self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": LONG, "tpslMode": "Full",
+                                                "stopLoss": str(q(stop, tick, up=True)), "slTriggerBy": "LastPrice", "slOrderType": "Market",
+                                                "trailingStop": str(max(q(price * FLIP_TRAIL, tick, up=True), tick))}, ("34040",))
+        self.save()
+        self.say(f"{sym}: розворот: лонг {long_['size']} по {avg}, трейлінг {FLIP_TRAIL * 100:.1f}% від максимуму, жорсткий стоп {q(stop, tick, up=True)}")
+
     def manage(self, sym, slot, orders, pos):
+        if MODE == "wide" and NO_LOCK and slot.get("flipset") and pos.get(LONG):
+            mine_ = [o for o in orders if str(o.get("orderLinkId") or "").startswith(PREFIX)]
+            return self.flip_long(sym, slot, pos[LONG], pos.get(SHORT), mine_)
+        if MODE == "wide" and NO_LOCK and slot.get("flipset") and not pos.get(LONG) and not pos.get(SHORT):
+            pend = [o for o in orders if kind(o) == "ss1n" and str(o.get("orderLinkId") or "").startswith(PREFIX)]
+            if pend and self.api.price(sym) >= Decimal(pend[0]["triggerPrice"]) * Decimal("0.995"):     # шорт закрылся, лонг разворота вот-вот откроется
+                slot.setdefault("flip_wait", time.time())
+                if time.time() - slot["flip_wait"] < 30:
+                    return
         if self.both():
             return self.manage_both(sym, slot, orders, pos)
         mine = [o for o in orders if str(o.get("orderLinkId") or "").startswith(PREFIX)]
@@ -1324,6 +1388,8 @@ class ShortBot:
                 self.short_stop(sym, slot, short)
                 if slot.get("closed"):
                     return
+                if MODE == "wide":
+                    self.flip_orders(sym, slot, short, mine, sells)
                 if slot.get("sl"):                       # Sell выше стопа не нужны: после стопа позиция бы открылась заново
                     for o in [o for o in sells if Decimal(o["price"]) >= Decimal(slot["sl"])]:
                         self.cancel(sym, [o])
@@ -1351,7 +1417,7 @@ class ShortBot:
             self.order("t", sym, "Buy", size, SHORT, target, reduce_only=True, tif="GTC")
             return self.say(f"{sym}: шорт {size}, тейк {target}, " + (f"стоп {slot.get('sl')}" if NO_LOCK else f"якір {level}"))
         if slot.get("had"):
-            return self.drop(sym, "позиція закрита (тейк, ліквідація або вручну)", cool=0)
+            return self.drop(sym, "позиція закрита (тейк, ліквідація або вручну)", cool=PUMP_COOL if slot.get("flipset") else 0)
         if sum((worth(o) for o in sells), Decimal(0)) > POS * Decimal("1.02"):
             return self.cancel(sym, sells + anchors + dcas)   # старая большая сетка: переставится меньшей
         if NO_LOCK and not short and not long_ and sells and self.hour_rise(sym) >= self.pump_lim():
