@@ -226,12 +226,8 @@ FIRST_CHOICES = (0.5, 1, 2, 3)       # на сколько процентов в
 POS = Decimal("50")           # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
 MAX_SLOTS = 20                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
-MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.97"), 100, 10, None, Decimal("0.10"), True),     # (уровней, первая Sell, тейк, доля депозита, монет, новых за проверку, докупка-триггер, якорь)
-         "ultra": (1, Decimal("0.005"), Decimal("0.003"), Decimal("0.97"), 200, 10, None, Decimal("0.065"), True),   # ультра-быстрые тейки: одна Post-Only Sell +0.5%, тейк 0.3%, якорь +1.5%
-         "fast": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 200, 10, None, Decimal("0.08"), True),
-         "wide": (4, Decimal("0.005"), Decimal("0.005"), Decimal("0.97"), 20, 5, None, Decimal("0.03"), True),
-         "combo": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 90, 12, None, Decimal("0.08"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
-MODE = "grid"
+MODES = {"wide": (4, Decimal("0.005"), Decimal("0.005"), Decimal("0.97"), 20, 5, None, Decimal("0.03"), True)}     # остался один режим: широкая сетка
+MODE = "wide"
 AUTO_P = {"levels": 3, "first": 1.0, "step": 1.0, "tp": 0.5, "soft": 2.5, "hold": 35, "emerg": 7.5, "trail": None, "pump": 3.0, "entry": "pullback"}   # параметри режиму «Авто»: їх підбирає лабораторія (вкладка «Лаб»)
 LAB = None
 
@@ -239,8 +235,6 @@ LAB = None
 def set_auto(p):
     """Параметри режиму «Авто»: словник AUTO_P і рядок у MODES."""
     AUTO_P.update(lab.norm(p))
-    MODES["auto"] = (AUTO_P["levels"], Decimal(str(AUTO_P["first"])) / 100, Decimal(str(AUTO_P["tp"])) / 100,
-                     Decimal("0.97"), 30, 5, None, Decimal("0.10"), True)
 
 
 set_auto(AUTO_P)
@@ -1772,7 +1766,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 #go{width:100%;padding:13px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer}#go:disabled{opacity:.5}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
-<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="grid">Сітка</option><option value="fast">⚡ Скальпінг</option><option value="ultra">⚡⚡ Ультра-тейки</option><option value="combo">🧪 Комбо</option><option value="wide">📏 Широка сітка</option><option value="auto">🤖 Авто (з лабораторії)</option></select></div>
+<div style="display:none"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="wide">📏 Широка сітка</option></select></div>
 <button id="b" disabled>…</button>
 <div id="pw" style="margin:6px 0"><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.5">+0.5%</option><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Тейк (нижче середньої): <select id="tp" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.3">0.3%</option><option value="0.5">0.5%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="3">3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
@@ -1784,7 +1778,7 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <p>3. На 10% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну. Якщо закриєте одну сторону, на другу бот поставить стоп 3% від ціни; замки стоять окремо і не займають 20 робочих місць, але гроші в них зайняті.</p>
 <p>4. Якщо рахунок за добу впав на 50%, знімається і закривається все на рахунку, бот вимикається.</p>
 </details>
-<nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-pnl">Дохід</button><button id="t-hist">Угоди 24 год</button><button id="t-test">Перевірка</button><button id="t-lab">🧪 Лаб</button></nav>
+<nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-pnl">Дохід</button><button id="t-hist">Угоди 24 год</button><button id="t-test" style="display:none">Перевірка</button><button id="t-lab" style="display:none">🧪 Лаб</button></nav>
 <section id="p-now"></section><section id="p-log" hidden></section><section id="p-pnl" hidden></section><section id="p-hist" hidden></section><section id="p-test" hidden></section><section id="p-lab" hidden></section>
 </main><script>
 const $=i=>document.getElementById(i);let S=null,tab="now";const OPEN=new Set(),LD={},PS={},SN={grid:"🟦 Сітка",fast:"⚡ Скальпінг",ultra:"⚡⚡ Ультра"},SI={grid:"🟦",fast:"⚡",ultra:"⚡⚡"};
@@ -1799,7 +1793,7 @@ function card(left,right,rcls,lines,why){const c=el("div",undefined,"card"),h=el
  for(const t of lines||[])c.append(el("div",t));if(why)c.append(el("div",why,"why"));return c}
 function posUi(){const tp=$("tp");tp.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!tp.dataset.touched)tp.value=String(S.tp);
  const f=$("first");f.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!f.dataset.touched)f.value=String(S.first);
- const m=$("mode");m.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!m.dataset.touched)m.value=S.mode;const au=m.value==="auto";$("first").parentNode.style.display=au?"none":"";$("tp").parentNode.style.display=au?"none":"";
+ const m=$("mode");m.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!m.dataset.touched)m.value=S.mode;const au=m.value==="auto";$("first").parentNode.style.display="none";$("tp").parentNode.style.display="none";
  const sel=$("pos");if(!sel.options.length){S.pos_choices.forEach(v=>sel.append(new Option(v,v)));sel.dataset.touched=""}
  sel.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!sel.dataset.touched)sel.value=S.pos}
 function show(){posUi();const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.enabled?"on":"";
@@ -2101,8 +2095,8 @@ def main():
             set_auto(BOT.st["auto_p"])
         except (KeyError, ValueError, TypeError):
             pass
-    if not BOT.st.get("auto_default"):          # один раз: режим «Авто» (параметри з лабораторії) стає основним
-        BOT.st.update(auto_default=True, mode="auto")
+    if BOT.st.get("mode") != "wide":            # остался один режим — широкая сетка
+        BOT.st["mode"] = "wide"
         BOT.st.pop("first", None)
         BOT.st.pop("tp", None)
         BOT.save()
@@ -2124,9 +2118,7 @@ def main():
     if ON_SERVER:
         threading.Timer(10, BOT.hours_report).start()
         global LAB
-        LAB = lab.Lab(BOT.pub, os.path.join(DATA_DIR, "lab.json"), lambda: AUTO_P, BOT.apply_auto)
-        LAB.say = BOT.say
-        LAB.start()
+        LAB = None          # лаборатория отключена (файл lab.py остался, не запускается)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # ордера и тейки остаются на бирже
     print(f"шорт-бот: порт {PORT}, увімкнено: {BOT.st['enabled']}", flush=True)
     ThreadingHTTPServer(("0.0.0.0" if ON_SERVER else "127.0.0.1", PORT), Handler).serve_forever()
