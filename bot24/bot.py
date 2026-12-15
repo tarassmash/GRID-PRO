@@ -652,7 +652,7 @@ class ShortBot:
 
     def brk(self):
         """Вход на пробой (режим «Авто»): Sell-стопы НИЖЕ цены, срабатывают при падении, по рынку."""
-        if MODE == "grid" and self.st.get("mode") != "combo":      # режим «Сітка»: Sell-стопи на пробій замість тригерів на відкат
+        if MODE in ("grid", "wide") and self.st.get("mode") != "combo":      # режими «Сітка» і «Широка сітка»: Sell-стопи на пробій замість тригерів на відкат
             return True
         return MODE == "auto" and AUTO_P.get("entry") == "break"
 
