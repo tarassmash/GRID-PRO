@@ -233,6 +233,20 @@ class Lab:
     def best(self, n=1):
         return sorted((e for e in self.archive.values() if e.get("m")), key=lambda e: -e["m"]["score"])[:n]
 
+    def safe_best(self):
+        """Найкраща комбінація з аварійним стопом не далі SAFE_EMERG."""
+        top = [e for e in self.best(30) if e["p"]["emerg"] <= SAFE_EMERG]
+        return top[0] if top else None
+
+    def first_pick(self):
+        """Один раз, коли набралось достатньо перебору: віддати режиму Авто найкращу безпечну комбінацію, якщо вона в плюсі на підборі й перевірці."""
+        e = self.safe_best()
+        if self.applied or self.rounds < 15 or not e:
+            return
+        m = e["m"]
+        if m["score"] > 0 and m["tr"]["pnl"] > 0 and m["va"]["pnl"] > 0 and m["tr"]["n"] + m["va"]["n"] >= 30:
+            self.apply(e["p"], "перший вибір")
+
     def checkpoint(self):
         """Після оновлення свічок: чи лишився попередній лідер у плюсі на свіжих даних; чи час віддати його на реал."""
         top = [e for e in self.best(15) if e["p"]["emerg"] <= SAFE_EMERG][:1]     # автоматично віддаємо тільки з аварійним стопом не далі 7.5%
@@ -291,6 +305,8 @@ class Lab:
                     self.save()
                 self.msg = "перебираю комбінації"
                 self.search_round()
+                if self.auto:
+                    self.first_pick()
                 if self.rounds % 10 == 0:
                     self.live_m = evaluate(self.data, norm(self.live_params()))
                     self.save()

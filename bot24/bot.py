@@ -1635,7 +1635,7 @@ function card(left,right,rcls,lines,why){const c=el("div",undefined,"card"),h=el
  for(const t of lines||[])c.append(el("div",t));if(why)c.append(el("div",why,"why"));return c}
 function posUi(){const tp=$("tp");tp.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!tp.dataset.touched)tp.value=String(S.tp);
  const f=$("first");f.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!f.dataset.touched)f.value=String(S.first);
- const m=$("mode");m.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!m.dataset.touched)m.value=S.mode;
+ const m=$("mode");m.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!m.dataset.touched)m.value=S.mode;const au=m.value==="auto";$("first").parentNode.style.display=au?"none":"";$("tp").parentNode.style.display=au?"none":"";
  const sel=$("pos");if(!sel.options.length){S.pos_choices.forEach(v=>sel.append(new Option(v,v)));sel.dataset.touched=""}
  sel.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!sel.dataset.touched)sel.value=S.pos}
 function show(){posUi();const b=$("b");b.disabled=!!S.blocked||S.closing;b.className=S.enabled?"on":"";
@@ -1779,6 +1779,7 @@ function labChart(cv,split){const W=340,H=190,pl=34,pb=16,ns="http://www.w3.org/
 function showLab(p,j){p.textContent="";
  p.append(card("Лабораторія",j.coins+" монет","",[j.msg,"свічки: "+(j.age===null||j.age===undefined?"ще немає":Math.round(j.age/60)+" хв тому")+" · перебрано "+(j.tested||0)+" комбінацій","поточний лідер тримається у плюсі на свіжих даних: "+(j.streak||0)+" з "+(j.need||3)+" разів"],
   "Лабораторія сама перебирає параметри шорт-сітки (рівні, ширину, тейк, м'який і аварійний стоп, трейлінг, паузу пампу) на свічках 1 хв по 30 найрухливіших монетах за останні ~16 годин. Перша частина свічок — підбір, остання — перевірка на «невидимих» цінах. Ордерів вона не ставить. Це симуляція: комісії й проковзування враховано грубо, а ринок завтра може бути іншим, тому результат не гарантія."));
+ p.append(labBtn("Застосувати найкращу зараз",()=>{if(confirm("Поставити найкращу безпечну комбінацію в режим Авто?"))labPost({apply_best:true})}));
  p.append(labBtn(j.auto?"Автоматично віддавати найкращі параметри режиму Авто: УВІМК":"Автоматично віддавати найкращі параметри режиму Авто: ВИМК",()=>labPost({auto:!j.auto})));
  p.append(el("div","Режим «Авто» вибирається у списку режимів угорі. Інші режими лабораторія не чіпає. Автозастосування: лідер має 3 рази поспіль лишитись у плюсі на свіжих свічках, бути на 15% кращим за поточні параметри, не частіше разу на 6 годин."+(j.next_apply?" До наступного можливого застосування: "+Math.ceil(j.next_apply/60)+" хв.":""),"mut"));
  if(j.live)p.append(card("Зараз у режимі Авто","","",[labTxt(j.live.p),labM(j.live.m)]));
@@ -1888,6 +1889,10 @@ class Handler(BaseHTTPRequestHandler):
                 LAB.auto = body["auto"]
                 LAB.save()
                 BOT.say("🧪 лабораторія: автоматичне застосування " + ("увімкнено" if LAB.auto else "вимкнено"))
+            if body.get("apply_best") is True:
+                best = LAB.safe_best()
+                if best and best["m"]["score"] > 0:
+                    LAB.apply(best["p"], "найкраща зараз")
             if isinstance(body.get("apply"), int):
                 top = LAB.best(8)
                 if 0 <= body["apply"] < len(top):
@@ -1930,6 +1935,11 @@ def main():
             set_auto(BOT.st["auto_p"])
         except (KeyError, ValueError, TypeError):
             pass
+    if not BOT.st.get("auto_default"):          # один раз: режим «Авто» (параметри з лабораторії) стає основним
+        BOT.st.update(auto_default=True, mode="auto")
+        BOT.st.pop("first", None)
+        BOT.st.pop("tp", None)
+        BOT.save()
     if BOT.st.get("mode") in MODES:
         MODE = BOT.st["mode"]
         LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[MODE]
