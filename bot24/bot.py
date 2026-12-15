@@ -235,7 +235,7 @@ WIDE_STEP = Decimal("0.01")                     # широкая сетка ге
 WIDE_LOT = Decimal("1.5")                       # …лоты растут ×1.5: ≈5.5, 8.3, 12.5, 18.7 USDT, всего 45 на монету (Bybit: не больше 10 условных ордеров на монету)
 WIDE_POS = 45
 WIDE_TURNOVER = 5e6
-AUTO_LOCK = False                               # False: замок ведёт только человек — без авто-выхода, трейлингов и стопа на оставшуюся ногу (сигналы 🟡/🔴 остаются)
+AUTO_LOCK = False                               # False: замок ведёт человек — без авто-выхода и трейлингов; когда он закрыл одну ногу, на вторую ставится стоп LEG_STOP (5%); сигналы 🟡/🔴 остаются
 COMBO = ("grid", "fast", "ultra")               # комбо: все три стратегии одновременно, каждая на минимальном лоте
 COMBO_POS = {"grid": 20, "fast": 15, "ultra": 5}   # минимум биржи ≈5 USDT на ордер: сетка 4×5, скальпинг 3×5, ультра 1×5
 COMBO_SLOTS = 30                                # монет на каждую стратегию
@@ -984,15 +984,16 @@ class ShortBot:
                 return
             anchors = []
         if slot.get("lock"):                         # замок держим и не трогаем: выходит из него только человек
-            if not AUTO_LOCK and not slot.get("clr") and (short or long_):
-                for idx, pos_ in ((SHORT, short), (LONG, long_)):      # снять стоп/трейлинг, которые бот поставил раньше
+            if not AUTO_LOCK and slot.get("clr") != 2 and (short or long_):
+                for idx, pos_ in ((SHORT, short), (LONG, long_)):      # снять трейлинг, который бот ставил раньше (стоп 5% на оставшуюся ногу остаётся)
                     if pos_:
                         try:
                             self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": idx, "tpslMode": "Full",
-                                                                    "stopLoss": "0", "trailingStop": "0"}, ("34040",))
+                                                                    "trailingStop": "0"}, ("34040",))
                         except BybitError:
                             pass
-                slot["clr"] = True
+                slot["clr"] = 2
+                slot.pop("leg", None)
                 self.save()
             if short and long_:
                 if slot.pop("leg", None):            # вторую сторону открыли снова — потом стоп поставим заново
@@ -1023,7 +1024,7 @@ class ShortBot:
                     self.say(f"{sym}: трейлінг на шорт не виставлено: {e}")
                 self.save()
             if short or long_:
-                return self.leg_stop(sym, slot, short or long_, SHORT if short else LONG) if AUTO_LOCK else None
+                return self.leg_stop(sym, slot, short or long_, SHORT if short else LONG)
             return self.drop(sym, "замок закрито, місце вільне", cool=LOCK_COOL)
         if short and long_:                          # якорь сработал — замок
             self.cancel(sym, sells + takes + anchors + dcas)
