@@ -304,10 +304,42 @@ class Lab:
     # ---------- для сторінки ----------
     def status(self):
         rows = [{"p": e["p"], "m": e["m"]} for e in self.best(8)]
+        curves = []
+        if self.data:
+            try:
+                curves = [{"name": f"№{i + 1}", "v": curve(self.data, r["p"])} for i, r in enumerate(rows)]
+                curves.append({"name": "Зараз", "v": curve(self.data, norm(self.live_params())), "live": True})
+            except Exception:
+                curves = []
         return {"msg": self.msg, "coins": len(self.coins), "age": int(time.time() - self.data_t) if self.data_t else None,
                 "rounds": self.rounds, "tested": self.tested, "auto": self.auto, "streak": self.streak, "need": STREAK_NEED,
-                "live": {"p": norm(self.live_params()), "m": self.live_m}, "top": rows, "applied": self.applied[-5:],
+                "live": {"p": norm(self.live_params()), "m": self.live_m}, "top": rows, "curves": curves, "split": TRAIN_SHARE, "applied": self.applied[-5:],
                 "next_apply": max(0, int(APPLY_COOL - (time.time() - self.last_apply))) if self.last_apply else 0}
+
+
+def curve(data, p, nb=48):
+    """Крива прибутку (накопичений %, середнє по монетах) по всьому періоду свічок: підбір + перевірка."""
+    tr, nc = [], 0
+    t0, t1 = None, None
+    for cs in data.values():
+        n = len(cs)
+        if n < 300:
+            continue
+        sp = int(n * TRAIN_SHARE)
+        tr += simulate(cs, p, 0, sp) + simulate(cs, p, sp, n)
+        nc += 1
+        t0 = cs[0][0] if t0 is None else min(t0, cs[0][0])
+        t1 = cs[-1][0] if t1 is None else max(t1, cs[-1][0])
+    if not nc:
+        return []
+    b = [0.0] * nb
+    for ts, v in tr:
+        b[min(nb - 1, max(0, int((ts - t0) / max(t1 - t0, 1) * nb)))] += v / nc
+    out, c = [], 0.0
+    for x in b:
+        c += x
+        out.append(round(c, 3))
+    return out
 
 
 def describe(p):

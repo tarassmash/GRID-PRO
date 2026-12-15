@@ -1764,12 +1764,25 @@ function labTxt(p){return p.levels+" рівн. · перший +"+p.first+"% · 
 function labM(m){return m?"підбір "+sign(m.tr.pnl)+"% ("+m.tr.n+" угод) · перевірка "+sign(m.va.pnl)+"% ("+m.va.n+" угод) · просадка "+m.va.dd.toFixed(2)+"% · прибуткових "+m.va.win+"% · найгірша "+m.va.worst.toFixed(2)+"%":"ще не пораховано"}
 async function labPost(b){await fetch("/api/lab",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});more()}
 function labBtn(text,fn){const b=el("button",text);b.style.cssText="width:100%;padding:11px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer";b.onclick=fn;return b}
+const LC=["#4da3ff","#35c46a","#e0a526","#c77dff","#ff7a59","#2ec4b6","#f15bb5","#9aa5b1"];
+function labChart(cv,split){const W=340,H=190,pl=34,pb=16,ns="http://www.w3.org/2000/svg",n=cv[0].v.length;let lo=0,hi=0;for(const c of cv)for(const v of c.v){lo=Math.min(lo,v);hi=Math.max(hi,v)}if(hi-lo<0.2){hi=lo+0.2}
+ const X=i=>pl+(W-pl-4)*i/(n-1),Y=v=>4+(H-pb-8)*(1-(v-lo)/(hi-lo));const s=document.createElementNS(ns,"svg");s.setAttribute("viewBox","0 0 "+W+" "+H);s.style.cssText="width:100%;background:#1a212b;border-radius:10px;margin:8px 0";
+ const add=(t,a,txt)=>{const e=document.createElementNS(ns,t);for(const k in a)e.setAttribute(k,a[k]);if(txt!==undefined)e.textContent=txt;s.appendChild(e);return e};
+ add("line",{x1:pl,x2:W-4,y1:Y(0),y2:Y(0),stroke:"#556",["stroke-dasharray"]:"3 3"});
+ add("line",{x1:X((n-1)*split),x2:X((n-1)*split),y1:4,y2:H-pb,stroke:"#e0a526",["stroke-dasharray"]:"2 3"});
+ add("text",{x:X((n-1)*split)+3,y:12,fill:"#e0a526","font-size":9},"перевірка →");
+ add("text",{x:2,y:Y(hi)+4,fill:"#8b93a1","font-size":9},hi.toFixed(1)+"%");add("text",{x:2,y:Y(lo)+2,fill:"#8b93a1","font-size":9},lo.toFixed(1)+"%");
+ add("text",{x:pl,y:H-3,fill:"#8b93a1","font-size":9},"−16 год");add("text",{x:W-30,y:H-3,fill:"#8b93a1","font-size":9},"зараз");
+ cv.forEach((c,i)=>{const col=c.live?"#ffffff":LC[i%LC.length];add("polyline",{points:c.v.map((v,k)=>X(k).toFixed(1)+","+Y(v).toFixed(1)).join(" "),fill:"none",stroke:col,"stroke-width":c.live?2.2:1.4,["stroke-dasharray"]:c.live?"5 3":"0"})});
+ const box=el("div");box.append(s);const lg=el("div",undefined,"mut");lg.style.cssText="display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;margin-bottom:6px";
+ cv.forEach((c,i)=>{const t=el("span","■ "+c.name+" "+sign(c.v[c.v.length-1],1)+"%");t.style.color=c.live?"#fff":LC[i%LC.length];lg.append(t)});box.append(lg);return box}
 function showLab(p,j){p.textContent="";
  p.append(card("Лабораторія",j.coins+" монет","",[j.msg,"свічки: "+(j.age===null||j.age===undefined?"ще немає":Math.round(j.age/60)+" хв тому")+" · перебрано "+(j.tested||0)+" комбінацій","поточний лідер тримається у плюсі на свіжих даних: "+(j.streak||0)+" з "+(j.need||3)+" разів"],
   "Лабораторія сама перебирає параметри шорт-сітки (рівні, ширину, тейк, м'який і аварійний стоп, трейлінг, паузу пампу) на свічках 1 хв по 30 найрухливіших монетах за останні ~16 годин. Перша частина свічок — підбір, остання — перевірка на «невидимих» цінах. Ордерів вона не ставить. Це симуляція: комісії й проковзування враховано грубо, а ринок завтра може бути іншим, тому результат не гарантія."));
  p.append(labBtn(j.auto?"Автоматично віддавати найкращі параметри режиму Авто: УВІМК":"Автоматично віддавати найкращі параметри режиму Авто: ВИМК",()=>labPost({auto:!j.auto})));
  p.append(el("div","Режим «Авто» вибирається у списку режимів угорі. Інші режими лабораторія не чіпає. Автозастосування: лідер має 3 рази поспіль лишитись у плюсі на свіжих свічках, бути на 15% кращим за поточні параметри, не частіше разу на 6 годин."+(j.next_apply?" До наступного можливого застосування: "+Math.ceil(j.next_apply/60)+" хв.":""),"mut"));
  if(j.live)p.append(card("Зараз у режимі Авто","","",[labTxt(j.live.p),labM(j.live.m)]));
+ if(j.curves&&j.curves.length&&j.curves[0].v.length)p.append(labChart(j.curves,j.split));
  p.append(el("h3","Найкращі комбінації"));
  if(!j.top.length)p.append(el("p","Ще перебираю, перші результати за кілька хвилин.","mut"));
  j.top.forEach((r,i)=>{const c=card("№"+(i+1),sign(r.m.va.pnl)+"%",tone(r.m.va.pnl),[labTxt(r.p),labM(r.m)]);c.append(labBtn("Віддати режиму Авто",()=>{if(confirm("Поставити ці параметри в режим Авто?"))labPost({apply:i})}));p.append(c)});
