@@ -257,6 +257,9 @@ EXIT_CVD = Decimal("-0.15")    # …и CVD за 3 минуты отрицате�
 EXIT_OI = Decimal("-0.003")    # …и открытый интерес за 15 минут упал на 0.3%+
 PUMP_TRAIL = Decimal("0.025")   # ультра: трейлинг на лонг-ноге замка — тянется за пампом вверх, закрывается на развороте (2.5% от макс.)
 TRAIL = Decimal("0.025")       # трейлинг-стоп на шорте: 1.2% от цены
+NO_LOCK = True                 # без замков и якорей: на каждом шорте стоп SHORT_STOP над средней входа, монеты с ростом за час ≥ HOUR_PUMP на паузе
+SHORT_STOP = Decimal("0.025")  # стоп-маркет шорта: 2.5% выше средней цены входа
+HOUR_PUMP = 3.0                # монета выросла за час на столько % и больше — заявок не ставим, снимаем
 LEG_STOP = Decimal("0.05")     # человек закрыл одну сторону замка — стоп на оставшуюся: 5% от цены
 TRIG_TRAIL = Decimal("0.01")   # трейлинг 1% для лонга, оставшегося без шорта
 TRIG_BATCH = 12                # сколько монет обрабатывать за одну проверку, чтобы не задерживать якоря и тейки
@@ -613,8 +616,28 @@ class ShortBot:
             return c[MODE][1]
         self._scan_t = 0
         r = self._candidates()
+        if NO_LOCK:
+            r = [x for x in r if self.hour_rise(x) < HOUR_PUMP]
         c[MODE] = (time.time(), r)
         return r
+
+    def hour_rise(self, sym):
+        """Рост цены за последний час, % (по тикерам, кэш 20 с). Нет данных — 0."""
+        tk = self.__dict__.setdefault("_tk", [0, {}])
+        if time.time() - tk[0] > 20:
+            try:
+                m = {}
+                for t in self.pub._req("GET", "/v5/market/tickers", {"category": "linear"}).get("list", []):
+                    try:
+                        last, prev = float(t["lastPrice"]), float(t.get("prevPrice1h") or 0)
+                        if prev > 0:
+                            m[t["symbol"]] = (last / prev - 1) * 100
+                    except (KeyError, ValueError):
+                        pass
+                tk[0], tk[1] = time.time(), m
+            except BybitError:
+                tk[0] = time.time()
+        return tk[1].get(sym, 0.0)
 
     def _candidates(self):
         """Для шорта: самые подвижные за 30 минут, кроме тех, что сейчас пампят."""
@@ -702,7 +725,8 @@ class ShortBot:
         slot["born"] = time.time()
         self.hedge(sym, lev)
         top = q(rows[-1][0] * (1 + ANCHOR), self.tick_of(sym), up=True)
-        self.anchor(sym, sum(qty for _, qty in rows), top)       # якорь раньше сетки: без защиты не продаём
+        if not NO_LOCK:
+            self.anchor(sym, sum(qty for _, qty in rows), top)       # якорь раньше сетки: без защиты не продаём
         for price, qty in rows:
             if TRIG:                             # Sell тригером: маржа нужна, только когда сработал
                 self.order("g", sym, "Sell", qty, SHORT, price, tif="GTC",
@@ -714,7 +738,7 @@ class ShortBot:
             self.order("d", sym, "Sell", sum(qty for _, qty in rows), SHORT, dca, tif="GTC",
                        triggerPrice=str(dca), triggerDirection=1, triggerBy="LastPrice")
         slot.update(t=time.time(), low=str(rows[0][0]), anchor=str(top), gap=str(ANCHOR))
-        self.say(f"{sym}: Sell-сітка {len(rows)} ордерів + якір {top}, плече {lev:f}x · продажі: "
+        self.say(f"{sym}: Sell-сітка {len(rows)} ордерів{'' if NO_LOCK else ' + якір ' + str(top)}, плече {lev:f}x · продажі: "
                  + ", ".join(f"{qty} по {price}" for price, qty in rows))
 
     def drop(self, sym, why, cool=COOLDOWN):
@@ -965,6 +989,32 @@ class ShortBot:
         self.save()
         self.say(f"{sym}: стоп на ногу: залишився {name} {pos['size']}, стоп {stop} (ціна зараз {price})")
 
+    def short_stop(self, sym, slot, short):
+        """Стоп-маркет на всю позицию шорта: SHORT_STOP выше средней входа, но раньше ликвидации. Пересчёт при смене средней."""
+        avg = Decimal(short["avgPrice"])
+        if slot.get("sl_avg") and abs(avg / Decimal(slot["sl_avg"]) - 1) < Decimal("0.0005") and Decimal(short.get("stopLoss") or "0") > 0:
+            return
+        if time.time() - slot.get("sl_try", 0) < 10:
+            return
+        slot["sl_try"] = time.time()
+        tick = self.tick_of(sym)
+        stop = avg * (1 + SHORT_STOP)
+        liq = Decimal(short.get("liqPrice") or "0")
+        if 0 < liq * (1 - STEP) < stop:
+            stop = liq * (1 - STEP)
+        stop = q(stop, tick, up=False)
+        price = self.api.price(sym)
+        if price >= stop:                          # цена уже за стопом: закрываем по рынку
+            self.order("x", sym, "Buy", Decimal(short["size"]), SHORT, reduce_only=True)
+            self.say(f"{sym}: ціна {price} вже вище стопа {stop}, закриваю шорт {short['size']} по ринку")
+            slot["closed"] = True
+            return
+        self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": SHORT, "tpslMode": "Full",
+                                                "stopLoss": str(stop), "slTriggerBy": "LastPrice", "slOrderType": "Market"}, ("34040",))
+        slot["sl"], slot["sl_avg"] = str(stop), str(avg)
+        self.save()
+        self.say(f"{sym}: стоп шорта {stop} ({SHORT_STOP * 100:.1f}% над входом {avg})")
+
     def manage(self, sym, slot, orders, pos):
         mine = [o for o in orders if str(o.get("orderLinkId") or "").startswith(PREFIX)]
         sells = [o for o in mine if kind(o) == "ss1g"]
@@ -974,7 +1024,7 @@ class ShortBot:
         short, long_ = pos.get(SHORT), pos.get(LONG)
         # настройку якоря поменяли: сетки без позиции переставить; у открытого шорта якорь только отодвигаем —
         # придвинутый мог бы сразу запереть его в замок
-        if not long_ and slot.get("anchor") and slot.get("gap") != str(ANCHOR) \
+        if not NO_LOCK and not long_ and slot.get("anchor") and slot.get("gap") != str(ANCHOR) \
                 and (not short or ANCHOR > Decimal(slot.get("gap") or STEP)):
             old = Decimal(slot["anchor"]) / (1 + Decimal(slot.get("gap") or STEP))
             self.cancel(sym, anchors if short else sells + anchors + dcas)    # без позиции сетка встанет заново целиком
@@ -1052,31 +1102,44 @@ class ShortBot:
                 self.cancel(sym, [o])
                 sells.remove(o)
                 total -= worth(o)
-            whole = size + sum((Decimal(o.get("leavesQty") or o["qty"]) for o in sells), Decimal(0))
-            level = Decimal(slot["anchor"])
-            liq = Decimal(short.get("liqPrice") or "0")
-            if 0 < liq * (1 - STEP) < level:            # якорь обязан сработать раньше ликвидации шорта
-                level = q(liq * (1 - STEP), self.tick_of(sym))
-            if len(anchors) != 1 or Decimal(anchors[0]["qty"]) != whole \
-                    or abs(Decimal(anchors[0]["triggerPrice"]) / level - 1) > Decimal("0.001"):
+            if NO_LOCK:
                 self.cancel(sym, anchors)
-                if self.api.price(sym) >= level:        # цена уже выше якоря — запираем сразу
-                    self.cancel(sym, sells + takes + dcas)
-                    self.order("a", sym, "Buy", size, LONG)     # на следующей проверке это замок
-                    return self.say(f"{sym}: ціна вже вище якоря, купую лонг {size} по ринку")
-                self.anchor(sym, whole, level)
-                if level < Decimal(slot["anchor"]):
-                    self.say(f"{sym}: якір ближче, {level}: перед ліквідацією шорта ({liq})")
+                self.short_stop(sym, slot, short)
+                if slot.get("closed"):
+                    return
+                if slot.get("sl"):                       # Sell выше стопа не нужны: после стопа позиция бы открылась заново
+                    for o in [o for o in sells if Decimal(o["price"]) >= Decimal(slot["sl"])]:
+                        self.cancel(sym, [o])
+                        sells.remove(o)
+            else:
+                whole = size + sum((Decimal(o.get("leavesQty") or o["qty"]) for o in sells), Decimal(0))
+                level = Decimal(slot["anchor"])
+                liq = Decimal(short.get("liqPrice") or "0")
+                if 0 < liq * (1 - STEP) < level:            # якорь обязан сработать раньше ликвидации шорта
+                    level = q(liq * (1 - STEP), self.tick_of(sym))
+                if len(anchors) != 1 or Decimal(anchors[0]["qty"]) != whole \
+                        or abs(Decimal(anchors[0]["triggerPrice"]) / level - 1) > Decimal("0.001"):
+                    self.cancel(sym, anchors)
+                    if self.api.price(sym) >= level:        # цена уже выше якоря — запираем сразу
+                        self.cancel(sym, sells + takes + dcas)
+                        self.order("a", sym, "Buy", size, LONG)     # на следующей проверке это замок
+                        return self.say(f"{sym}: ціна вже вище якоря, купую лонг {size} по ринку")
+                    self.anchor(sym, whole, level)
+                    if level < Decimal(slot["anchor"]):
+                        self.say(f"{sym}: якір ближче, {level}: перед ліквідацією шорта ({liq})")
             target = q(Decimal(short["avgPrice"]) * (1 - TP), self.tick_of(sym))
             if len(takes) == 1 and Decimal(takes[0]["price"]) == target and Decimal(takes[0]["qty"]) == size:
                 return
             self.cancel(sym, takes)
             self.order("t", sym, "Buy", size, SHORT, target, reduce_only=True, tif="GTC")
-            return self.say(f"{sym}: шорт {size}, тейк {target}, якір {level}")
+            return self.say(f"{sym}: шорт {size}, тейк {target}, " + (f"стоп {slot.get('sl')}" if NO_LOCK else f"якір {level}"))
         if slot.get("had"):
             return self.drop(sym, "позиція закрита (тейк, ліквідація або вручну)", cool=0)
         if sum((worth(o) for o in sells), Decimal(0)) > POS * Decimal("1.02"):
             return self.cancel(sym, sells + anchors + dcas)   # старая большая сетка: переставится меньшей
+        if NO_LOCK and not short and not long_ and sells and self.hour_rise(sym) >= HOUR_PUMP:
+            self.cancel(sym, sells + anchors + dcas)
+            return self.drop(sym, f"памп +{self.hour_rise(sym):.1f}% за годину, заявки зняті", cool=PUMP_COOL * 3)
         if MODE == "ultra" and not short and not long_ and sells:        # защита от пампа: резкий рост цены — снимаем заявки, монету пропускаем
             pg = self.__dict__.setdefault("_pg", {})
             if time.time() - pg.get(sym, 0) >= 10:
