@@ -9,6 +9,7 @@ from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import backtest
+import lab
 
 ON_SERVER = bool(os.environ.get("PORT") or os.environ.get("RAILWAY_ENVIRONMENT"))
 PORT = int(os.environ.get("PORT") or 8765)
@@ -231,6 +232,18 @@ MODES = {"grid": (4, Decimal("0.03"), Decimal("0.03"), Decimal("0.97"), 100, 10,
          "wide": (4, Decimal("0.005"), Decimal("0.005"), Decimal("0.97"), 20, 5, None, Decimal("0.03"), True),
          "combo": (3, Decimal("0.03"), Decimal("0.015"), Decimal("0.97"), 90, 12, None, Decimal("0.08"), True)}   # последнее — Sell и докупка тригерами (маржу не занимают), резерв только под якорь   # быстрый скальпинг: одна Sell на +1%, тейк 0.5%, почти весь депозит
 MODE = "grid"
+AUTO_P = {"levels": 3, "first": 1.0, "step": 1.0, "tp": 0.5, "soft": 2.5, "hold": 35, "emerg": 7.5, "trail": None, "pump": 3.0}   # параметри режиму «Авто»: їх підбирає лабораторія (вкладка «Лаб»)
+LAB = None
+
+
+def set_auto(p):
+    """Параметри режиму «Авто»: словник AUTO_P і рядок у MODES."""
+    AUTO_P.update(lab.norm(p))
+    MODES["auto"] = (AUTO_P["levels"], Decimal(str(AUTO_P["first"])) / 100, Decimal(str(AUTO_P["tp"])) / 100,
+                     Decimal("0.97"), 30, 5, None, Decimal("0.10"), True)
+
+
+set_auto(AUTO_P)
 WIDE_STEP = Decimal("0.01")                     # широкая сетка геометрическая: уровни +0.5%, +1.5%, +3.5%, +7.5% (разрыв ×2: 1%, 2%, 4%)
 WIDE_LOT = Decimal("1.5")                       # …лоты растут ×1.5: ≈5.5, 8.3, 12.5, 18.7 USDT, всего 45 на монету (Bybit: не больше 10 условных ордеров на монету)
 WIDE_POS = 45
@@ -273,7 +286,7 @@ PUMP_COOL = 600                # …и монету не берём 10 мину�
 FAST_TURNOVER = 1e6            # быстрый режим: оборот за сутки не меньше 1 млн USDT
 FAST_DOWN = -1.0               # …за сутки минус не менее 1%
 FAST_RANGE = 6.0               # …суточный размах (макс/мин) не меньше 6%: 1.5% берётся легко
-MAX_OPEN_BY = {"grid": 20, "fast": 20, "ultra": 50, "combo": 30, "wide": 20}   # сколько монет с открытым шортом максимум, по режимам
+MAX_OPEN_BY = {"auto": 20, "grid": 20, "fast": 20, "ultra": 50, "combo": 30, "wide": 20}   # сколько монет с открытым шортом максимум, по режимам
 MAX_OPEN = 20                 # не больше 20 монет с открытым шортом одновременно (режимы с тригерами)
 EXPO_X = Decimal("5")          # быстрый режим: заявки-тригеры ставятся на все монеты, но сумма ОТКРЫТЫХ шортов не больше 5× счёта
 PUMP_SKIP = 1.5                # в шорт не брать монету, выросшую за 30 минут больше чем на столько %
@@ -431,18 +444,28 @@ class ShortBot:
         global TP
         v = str(v)
         with self.lock:
-            if self.st["enabled"] or v not in TP_CHOICES or Decimal(v) / 100 == TP:
+            if MODE == "auto" or self.st["enabled"] or v not in TP_CHOICES or Decimal(v) / 100 == TP:
                 return
             TP = Decimal(v) / 100
             self.st["tp"] = v
             self.save()
         self.say(f"тейк: {v}% нижче середньої")
 
+    def apply_auto(self, p):
+        """Лабораторія віддає режиму «Авто» нові параметри: діють на нові сітки, відкриті позиції беруть новий тейк і стопи."""
+        global LEVELS, FIRST, TP
+        with self.lock:
+            set_auto(p)
+            self.st["auto_p"] = dict(AUTO_P, trail=list(AUTO_P["trail"]) if AUTO_P["trail"] else None)
+            if MODE == "auto":
+                LEVELS, FIRST, TP = MODES["auto"][0], MODES["auto"][1], MODES["auto"][2]
+            self.save()
+
     def set_first(self, v):
         """Первая Sell: 1, 2 или 3% над ценой; выбирается перед запуском (пока бот стоит)."""
         global FIRST
         with self.lock:
-            if self.st["enabled"] or v not in FIRST_CHOICES or Decimal(str(v)) / 100 == FIRST:
+            if MODE == "auto" or self.st["enabled"] or v not in FIRST_CHOICES or Decimal(str(v)) / 100 == FIRST:
                 return
             FIRST = Decimal(str(v)) / 100
             self.st["first"] = v
@@ -477,7 +500,7 @@ class ShortBot:
                 POS = Decimal(WIDE_POS)
                 self.st["pos"] = WIDE_POS
             self.save()
-        self.say("режим: " + ("📏 широка сітка: 20 найрухливіших монет паралельно, на кожній геометрична сітка з 4 тригер-продажів (+0.5%, +1.5%, +3.5%, +7.5%), лоти ×1.5 (≈5.5…18.7 USDT), 45 USDT на монету, тейк 0.5%, якір +3% над верхнім" if m == "wide" else "🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
+        self.say("режим: " + ("🤖 авто: параметри з лабораторії — " + lab.describe(AUTO_P) if m == "auto" else "📏 широка сітка: 20 найрухливіших монет паралельно, на кожній геометрична сітка з 4 тригер-продажів (+0.5%, +1.5%, +3.5%, +7.5%), лоти ×1.5 (≈5.5…18.7 USDT), 45 USDT на монету, тейк 0.5%, якір +3% над верхнім" if m == "wide" else "🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -619,9 +642,13 @@ class ShortBot:
         self._scan_t = 0
         r = self._candidates()
         if NO_LOCK:
-            r = [x for x in r if self.hour_rise(x) < HOUR_PUMP]
+            r = [x for x in r if self.hour_rise(x) < self.pump_lim()]
         c[MODE] = (time.time(), r)
         return r
+
+    def pump_lim(self):
+        """Порог паузы на пампе, % за час; в режиме «Авто» — из лаборатории (0 = пауза выключена)."""
+        return (AUTO_P["pump"] or 1e9) if MODE == "auto" else HOUR_PUMP
 
     def hour_rise(self, sym):
         """Рост цены за последний час, % (по тикерам, кэш 20 с). Нет данных — 0."""
@@ -645,12 +672,12 @@ class ShortBot:
         """Для шорта: самые подвижные за 30 минут, кроме тех, что сейчас пампят."""
         if time.time() - self._scan_t < 60:
             return self._scan
-        if MODE in ("fast", "ultra", "wide"):            # скальпинг: монеты в нисходящем тренде с запасом волатильности, одним запросом тикеров
+        if MODE in ("fast", "ultra", "wide", "auto"):            # скальпинг: монеты в нисходящем тренде с запасом волатильности, одним запросом тикеров
             inst = self.instruments()
             rows = []
             for t in self.pub._req("GET", "/v5/market/tickers", {"category": "linear"}).get("list", []):
                 try:
-                    if t["symbol"] not in inst or float(t.get("turnover24h") or 0) < {"ultra": ULTRA_TURNOVER, "wide": WIDE_TURNOVER}.get(MODE, FAST_TURNOVER):
+                    if t["symbol"] not in inst or float(t.get("turnover24h") or 0) < {"ultra": ULTRA_TURNOVER, "wide": WIDE_TURNOVER, "auto": WIDE_TURNOVER}.get(MODE, FAST_TURNOVER):
                         continue
                     last, hi, lo = float(t["lastPrice"]), float(t["highPrice24h"]), float(t["lowPrice24h"])
                     chg, prev1h = float(t["price24hPcnt"]) * 100, float(t.get("prevPrice1h") or 0)
@@ -658,7 +685,7 @@ class ShortBot:
                         continue
                     rng = (hi / lo - 1) * 100
                     # тренд вниз: за сутки минус и за час не растёт; запас хода: суточный размах хватает на 1.5% с запасом
-                    if MODE == "wide":       # самая подвижная монета, которая прямо сейчас не пампит
+                    if MODE in ("wide", "auto"):       # самая подвижная монета, которая прямо сейчас не пампит
                         ok = last <= prev1h * 1.02 and rng >= 8
                     elif MODE == "ultra":      # защита от пампа на входе: не берём растущие и «горячие» монеты
                         ok = chg <= 0 and last <= prev1h and rng >= ULTRA_RANGE
@@ -700,7 +727,7 @@ class ShortBot:
         _, _, ask = self.api.bbo(sym)
         rows = []
         for n in range(LEVELS):
-            off = WIDE_STEP * (2 ** n - 1) if MODE == "wide" else FAST_OFFS[n] if MODE == "fast" and n < len(FAST_OFFS) else GRID * (2 ** n - 1)
+            off = Decimal(str(AUTO_P["step"])) / 100 * (2 ** n - 1) if MODE == "auto" else WIDE_STEP * (2 ** n - 1) if MODE == "wide" else FAST_OFFS[n] if MODE == "fast" and n < len(FAST_OFFS) else GRID * (2 ** n - 1)
             price = q(ask * (1 + FIRST + off), tick, up=True)
             qty = q(POS / LEVELS / price, step) if MODE != "wide" else q(POS * WIDE_LOT ** n / sum(WIDE_LOT ** k for k in range(LEVELS)) / price, step)
             floor = max(Decimal(lot.get("minOrderQty") or "0"), q(Decimal(lot.get("minNotionalValue") or "5") / price, step, up=True))
@@ -991,10 +1018,18 @@ class ShortBot:
         self.save()
         self.say(f"{sym}: стоп на ногу: залишився {name} {pos['size']}, стоп {stop} (ціна зараз {price})")
 
+    def stop_cfg(self):
+        """(мягкий стоп, выдержка сек, аварийный, трейлинг) — в режиме «Авто» из лаборатории."""
+        if MODE == "auto":
+            return (Decimal(str(AUTO_P["soft"])) / 100, int(AUTO_P["hold"]) * 60, Decimal(str(AUTO_P["emerg"])) / 100, AUTO_P["trail"])
+        return SHORT_STOP, SOFT_SEC, EMERG_STOP, None
+
     def short_stop(self, sym, slot, short):
-        """Стоп-маркет на всю позицию шорта: SHORT_STOP выше средней входа, но раньше ликвидации. Пересчёт при смене средней."""
+        """Мягкий стоп (цена выше входа на SHORT_STOP и не возвращалась SOFT_SEC — закрыть по рынку) и аварийный стоп-маркет на бирже
+        (EMERG_STOP над средней, но раньше ликвидации, без выдержки). В режиме «Авто» ещё трейлинг. Пересчёт при смене средней или настроек."""
+        soft_p, hold, emerg, trail = self.stop_cfg()
         avg = Decimal(short["avgPrice"])
-        soft = avg * (1 + SHORT_STOP)
+        soft = avg * (1 + soft_p)
         pr = self.api.price(sym)
         if pr < soft:
             if slot.pop("above", None):
@@ -1003,17 +1038,19 @@ class ShortBot:
             if not slot.get("above"):
                 slot["above"] = time.time()
                 self.save()
-            elif time.time() - slot["above"] >= SOFT_SEC:
+            if time.time() - slot["above"] >= hold:
                 self.order("x", sym, "Buy", Decimal(short["size"]), SHORT, reduce_only=True)
                 slot["closed"] = True
-                return self.say(f"{sym}: ціна вище {soft:.6g} вже {SOFT_SEC // 60} хв без повернення, закриваю шорт {short['size']} по ринку")
-        if slot.get("sl_avg") and abs(avg / Decimal(slot["sl_avg"]) - 1) < Decimal("0.0005") and Decimal(short.get("stopLoss") or "0") > 0:
+                return self.say(f"{sym}: ціна вище {soft:.6g} вже {hold // 60} хв без повернення, закриваю шорт {short['size']} по ринку")
+        cfg = f"{emerg}|{trail}"
+        if slot.get("sl_avg") and abs(avg / Decimal(slot["sl_avg"]) - 1) < Decimal("0.0005") and slot.get("sl_cfg") == cfg \
+                and Decimal(short.get("stopLoss") or "0") > 0:
             return
         if time.time() - slot.get("sl_try", 0) < 10:
             return
         slot["sl_try"] = time.time()
         tick = self.tick_of(sym)
-        stop = avg * (1 + EMERG_STOP)
+        stop = avg * (1 + emerg)
         liq = Decimal(short.get("liqPrice") or "0")
         if 0 < liq * (1 - STEP) < stop:
             stop = liq * (1 - STEP)
@@ -1026,9 +1063,20 @@ class ShortBot:
             return
         self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": SHORT, "tpslMode": "Full",
                                                 "stopLoss": str(stop), "slTriggerBy": "LastPrice", "slOrderType": "Market"}, ("34040",))
-        slot["sl"], slot["sl_avg"] = str(stop), str(avg)
+        slot["sl"], slot["sl_avg"], slot["sl_cfg"] = str(stop), str(avg), cfg
+        tr_txt = ""
+        if trail:                                   # трейлинг: включается, когда цена ушла вниз на trail[0]%, держит trail[1]% от минимума
+            try:
+                act = q(avg * (1 - Decimal(str(trail[0])) / 100), tick)
+                dist = q(avg * Decimal(str(trail[1])) / 100, tick, up=True)
+                if act < price:
+                    self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": SHORT, "tpslMode": "Full",
+                                                            "trailingStop": str(dist), "activePrice": str(act)}, ("34040",))
+                    tr_txt = f", трейлінг {dist} від {act}"
+            except BybitError as e:
+                tr_txt = f", трейлінг не виставлено: {e}"
         self.save()
-        self.say(f"{sym}: аварійний стоп {stop} ({EMERG_STOP * 100:.1f}% над входом {avg}); м'який {SHORT_STOP * 100:.1f}% з витримкою {SOFT_SEC // 60} хв")
+        self.say(f"{sym}: аварійний стоп {stop} ({emerg * 100:.1f}% над входом {avg}); м'який {soft_p * 100:.1f}% з витримкою {hold // 60} хв{tr_txt}")
 
     def manage(self, sym, slot, orders, pos):
         mine = [o for o in orders if str(o.get("orderLinkId") or "").startswith(PREFIX)]
@@ -1152,7 +1200,7 @@ class ShortBot:
             return self.drop(sym, "позиція закрита (тейк, ліквідація або вручну)", cool=0)
         if sum((worth(o) for o in sells), Decimal(0)) > POS * Decimal("1.02"):
             return self.cancel(sym, sells + anchors + dcas)   # старая большая сетка: переставится меньшей
-        if NO_LOCK and not short and not long_ and sells and self.hour_rise(sym) >= HOUR_PUMP:
+        if NO_LOCK and not short and not long_ and sells and self.hour_rise(sym) >= self.pump_lim():
             self.cancel(sym, sells + anchors + dcas)
             return self.drop(sym, f"памп +{self.hour_rise(sym):.1f}% за годину, заявки зняті", cool=PUMP_COOL * 3)
         if MODE == "ultra" and not short and not long_ and sells:        # защита от пампа: резкий рост цены — снимаем заявки, монету пропускаем
@@ -1560,7 +1608,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 #go{width:100%;padding:13px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer}#go:disabled{opacity:.5}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
-<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="grid">Сітка</option><option value="fast">⚡ Скальпінг</option><option value="ultra">⚡⚡ Ультра-тейки</option><option value="combo">🧪 Комбо</option><option value="wide">📏 Широка сітка</option></select></div>
+<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="grid">Сітка</option><option value="fast">⚡ Скальпінг</option><option value="ultra">⚡⚡ Ультра-тейки</option><option value="combo">🧪 Комбо</option><option value="wide">📏 Широка сітка</option><option value="auto">🤖 Авто (з лабораторії)</option></select></div>
 <button id="b" disabled>…</button>
 <div id="pw" style="margin:6px 0"><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.5">+0.5%</option><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Тейк (нижче середньої): <select id="tp" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.3">0.3%</option><option value="0.5">0.5%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="3">3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
@@ -1572,8 +1620,8 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <p>3. На 10% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну. Якщо закриєте одну сторону, на другу бот поставить стоп 3% від ціни; замки стоять окремо і не займають 20 робочих місць, але гроші в них зайняті.</p>
 <p>4. Якщо рахунок за добу впав на 50%, знімається і закривається все на рахунку, бот вимикається.</p>
 </details>
-<nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-pnl">Дохід</button><button id="t-hist">Угоди 24 год</button><button id="t-test">Перевірка</button></nav>
-<section id="p-now"></section><section id="p-log" hidden></section><section id="p-pnl" hidden></section><section id="p-hist" hidden></section><section id="p-test" hidden></section>
+<nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-pnl">Дохід</button><button id="t-hist">Угоди 24 год</button><button id="t-test">Перевірка</button><button id="t-lab">🧪 Лаб</button></nav>
+<section id="p-now"></section><section id="p-log" hidden></section><section id="p-pnl" hidden></section><section id="p-hist" hidden></section><section id="p-test" hidden></section><section id="p-lab" hidden></section>
 </main><script>
 const $=i=>document.getElementById(i);let S=null,tab="now";const OPEN=new Set(),LD={},PS={},SN={grid:"🟦 Сітка",fast:"⚡ Скальпінг",ultra:"⚡⚡ Ультра"},SI={grid:"🟦",fast:"⚡",ultra:"⚡⚡"};
 function statsCard(){const st=S&&S.stats||[];if(!st.some(x=>x.all.n||x.open))return null;const rk=[...st].sort((a,b)=>b.d.pnl-a.d.pnl),best=rk[0].d.n?rk[0].s:"",c=el("div",undefined,"card");c.append(el("div","Стратегії: хто заробляє краще","head"));
@@ -1712,9 +1760,24 @@ function showTest(p,j){p.textContent="";const go=el("button",j.running?"Раху
  for(const r of [...R.rows].sort((a,b)=>b.total-a.total).filter((r,i)=>i<10||isNow(r)))p.append(card("тейк "+pct(r.tp)+" · якір "+pct(r.gap)+(isNow(r)?" (зараз)":""),sign(r.total),tone(r.total),
   ["тейків: "+r.takes+" ("+sign(r.take_sum)+")","замків: "+r.locks+" ("+sign(-r.lock_sum)+")","відкритих шортів у кінці: "+r.open_n+" ("+sign(r.open_sum)+")",
    "перша половина тижня "+sign(r.first)+" · друга "+sign(r.second)]))}
+function labTxt(p){return p.levels+" рівн. · перший +"+p.first+"% · крок "+p.step+"% · тейк "+p.tp+"% · м'який стоп "+p.soft+"% після "+p.hold+" хв · аварійний "+p.emerg+"% · "+(p.trail?"трейлінг "+p.trail[1]+"% від "+p.trail[0]+"%":"без трейлінгу")+" · пауза пампу "+(p.pump?"+"+p.pump+"%/год":"вимкнена")}
+function labM(m){return m?"підбір "+sign(m.tr.pnl)+"% ("+m.tr.n+" угод) · перевірка "+sign(m.va.pnl)+"% ("+m.va.n+" угод) · просадка "+m.va.dd.toFixed(2)+"% · прибуткових "+m.va.win+"% · найгірша "+m.va.worst.toFixed(2)+"%":"ще не пораховано"}
+async function labPost(b){await fetch("/api/lab",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});more()}
+function labBtn(text,fn){const b=el("button",text);b.style.cssText="width:100%;padding:11px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer";b.onclick=fn;return b}
+function showLab(p,j){p.textContent="";
+ p.append(card("Лабораторія",j.coins+" монет","",[j.msg,"свічки: "+(j.age===null||j.age===undefined?"ще немає":Math.round(j.age/60)+" хв тому")+" · перебрано "+(j.tested||0)+" комбінацій","поточний лідер тримається у плюсі на свіжих даних: "+(j.streak||0)+" з "+(j.need||3)+" разів"],
+  "Лабораторія сама перебирає параметри шорт-сітки (рівні, ширину, тейк, м'який і аварійний стоп, трейлінг, паузу пампу) на свічках 1 хв по 30 найрухливіших монетах за останні ~16 годин. Перша частина свічок — підбір, остання — перевірка на «невидимих» цінах. Ордерів вона не ставить. Це симуляція: комісії й проковзування враховано грубо, а ринок завтра може бути іншим, тому результат не гарантія."));
+ p.append(labBtn(j.auto?"Автоматично віддавати найкращі параметри режиму Авто: УВІМК":"Автоматично віддавати найкращі параметри режиму Авто: ВИМК",()=>labPost({auto:!j.auto})));
+ p.append(el("div","Режим «Авто» вибирається у списку режимів угорі. Інші режими лабораторія не чіпає. Автозастосування: лідер має 3 рази поспіль лишитись у плюсі на свіжих свічках, бути на 15% кращим за поточні параметри, не частіше разу на 6 годин."+(j.next_apply?" До наступного можливого застосування: "+Math.ceil(j.next_apply/60)+" хв.":""),"mut"));
+ if(j.live)p.append(card("Зараз у режимі Авто","","",[labTxt(j.live.p),labM(j.live.m)]));
+ p.append(el("h3","Найкращі комбінації"));
+ if(!j.top.length)p.append(el("p","Ще перебираю, перші результати за кілька хвилин.","mut"));
+ j.top.forEach((r,i)=>{const c=card("№"+(i+1),sign(r.m.va.pnl)+"%",tone(r.m.va.pnl),[labTxt(r.p),labM(r.m)]);c.append(labBtn("Віддати режиму Авто",()=>{if(confirm("Поставити ці параметри в режим Авто?"))labPost({apply:i})}));p.append(c)});
+ if(j.applied&&j.applied.length){p.append(el("h3","Що застосовувалось"));for(const a of j.applied.slice().reverse())p.append(card(when(a.t),a.how,"",[labTxt(a.p)]))}}
 async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name);
  try{
   if(name==="test"){showTest(p,await get("/api/backtest"))}
+  else if(name==="lab"){showLab(p,await get("/api/lab"))}
   else if(name==="pnl"){showPnl(p,await get("/api/history"))}
   else if(name==="log"){const j=await get("/api/log");p.textContent="";
    if(!j.log.length)p.append(el("p","Записів ще немає. Журнал ведеться з цього оновлення; раніші угоди дивіться на вкладці «Угоди».","mut"));
@@ -1725,13 +1788,13 @@ async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name)
      "За даними Bybit по всьому рахунку, включно з іншими ботами та ручними угодами."));
    for(const t of h.trades)p.append(card(t.symbol+" · "+t.side,sign(t.pnl,3),tone(t.pnl),[when(t.t)+" · кількість "+t.qty,"вхід "+t.entry+" → вихід "+t.exit]))}
  }catch(e){p.textContent="";p.append(el("p","не вдалося завантажити: "+e.message,"err"))}}
-const TABS=["now","log","pnl","hist","test"];for(const name of TABS)$("t-"+name).onclick=()=>{tab=name;for(const n of TABS){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
+const TABS=["now","log","pnl","hist","test","lab"];for(const name of TABS)$("t-"+name).onclick=()=>{tab=name;for(const n of TABS){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
 $("b").onclick=async()=>{$("b").disabled=true;await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.enabled,pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і знову торгувати? Можна втратити ще 50% і більше."))return;
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("tp").onchange=()=>{$("tp").dataset.touched="1"};
 $("first").onchange=()=>{$("first").dataset.touched="1"};
-$("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}if($("mode").value==="wide"){$("pos").value="45";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"],wide:["0.5","0.5"]}[$("mode").value];
+$("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}if($("mode").value==="wide"){$("pos").value="45";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"],wide:["0.5","0.5"],auto:["1","0.5"]}[$("mode").value];
  $("first").value=d[0];$("tp").value=d[1];$("first").dataset.touched="1";$("tp").dataset.touched="1"};
 $("pos").onchange=()=>{$("pos").dataset.touched="1"};
 poll();hourLine();setInterval(hourLine,30000);setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
@@ -1780,6 +1843,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"log": BOT.log[:500]})
         if self.path == "/api/backtest":
             return self._send(200, BOT.test)
+        if self.path == "/api/lab":
+            return self._send(200, LAB.status() if LAB else {"msg": "лабораторія працює тільки на сервері", "top": [], "applied": [], "live": {"p": AUTO_P, "m": None}})
         if self.path.startswith("/api/lock?s="):
             sym = self.path.split("=", 1)[1][:30]
             if sym not in BOT.st["slots"]:
@@ -1803,6 +1868,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._auth_ok():
             return self._send(401, {"error": "auth"}, auth=True)
+        if self.path == "/api/lab" and LAB and (self.headers.get("Content-Type") or "").startswith("application/json"):
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if isinstance(body.get("auto"), bool):
+                LAB.auto = body["auto"]
+                LAB.save()
+                BOT.say("🧪 лабораторія: автоматичне застосування " + ("увімкнено" if LAB.auto else "вимкнено"))
+            if isinstance(body.get("apply"), int):
+                top = LAB.best(8)
+                if 0 <= body["apply"] < len(top):
+                    LAB.apply(top[body["apply"]]["p"], "вручну")
+            return self._send(200, LAB.status())
         if self.path not in ("/api/toggle", "/api/reset", "/api/backtest") or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self._send(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length") or 0)
@@ -1810,6 +1887,9 @@ class Handler(BaseHTTPRequestHandler):
         on = body.get("on") is True
         if body.get("mode") in MODES and (on or self.path == "/api/reset"):
             BOT.set_mode(body["mode"])
+        if MODE == "auto" or body.get("mode") == "auto":
+            body.pop("tp", None)
+            body.pop("first", None)
         if str(body.get("tp")) in TP_CHOICES and (on or self.path == "/api/reset"):
             BOT.set_tp(body["tp"])
         if body.get("first") in FIRST_CHOICES and (on or self.path == "/api/reset"):
@@ -1832,6 +1912,11 @@ def main():
     global BOT
     global POS, MODE, LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG
     BOT = ShortBot(Bybit(KEY, SECRET, NETWORK, "linear"))
+    if isinstance(BOT.st.get("auto_p"), dict):
+        try:
+            set_auto(BOT.st["auto_p"])
+        except (KeyError, ValueError, TypeError):
+            pass
     if BOT.st.get("mode") in MODES:
         MODE = BOT.st["mode"]
         LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[MODE]
@@ -1849,6 +1934,10 @@ def main():
         threading.Timer(30, BOT.start_test).start()
     if ON_SERVER:
         threading.Timer(10, BOT.hours_report).start()
+        global LAB
+        LAB = lab.Lab(BOT.pub, os.path.join(DATA_DIR, "lab.json"), lambda: AUTO_P, BOT.apply_auto)
+        LAB.say = BOT.say
+        LAB.start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # ордера и тейки остаются на бирже
     print(f"шорт-бот: порт {PORT}, увімкнено: {BOT.st['enabled']}", flush=True)
     ThreadingHTTPServer(("0.0.0.0" if ON_SERVER else "127.0.0.1", PORT), Handler).serve_forever()
