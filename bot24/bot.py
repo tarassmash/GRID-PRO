@@ -498,7 +498,7 @@ class ShortBot:
                 POS = Decimal(WIDE_POS)
                 self.st["pos"] = WIDE_POS
             self.save()
-        self.say("режим: " + ("↕️ широка в обидва боки: 20 найрухливіших монет, шорт-сітка 4 стопи нижче ціни (−0.5/−1.5/−3.5/−7.5%) і лонг-сітка 4 стопи вище (+0.5/+1.5/+3.5/+7.5%), входи по ринку на пробій, лоти ×1.5, тейк 0.5%, на кожну сторону повна позиція" if m == "wide2" else "🤖 авто: параметри з лабораторії — " + lab.describe(AUTO_P) if m == "auto" else "📏 широка сітка: 20 найрухливіших монет паралельно, на кожній геометрична сітка з 4 тригер-продажів (+0.5%, +1.5%, +3.5%, +7.5%), лоти ×1.5 (≈5.5…18.7 USDT), 45 USDT на монету, тейк 0.5%, якір +3% над верхнім" if m == "wide" else "🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
+        self.say("режим: " + ("↕️ широка в обидва боки: 20 найрухливіших монет, шорт-сітка 4 стопи нижче ціни (−0.5/−1.5/−3.5/−7.5%) і лонг-сітка 4 стопи вище (+0.5/+1.5/+3.5/+7.5%), входи тригер-лімітками на пробій (мейкер, менша комісія), лоти ×1.5, тейк 0.5%, на кожну сторону повна позиція" if m == "wide2" else "🤖 авто: параметри з лабораторії — " + lab.describe(AUTO_P) if m == "auto" else "📏 широка сітка: 20 найрухливіших монет паралельно, на кожній геометрична сітка з 4 тригер-продажів (+0.5%, +1.5%, +3.5%, +7.5%), лоти ×1.5 (≈5.5…18.7 USDT), 45 USDT на монету, тейк 0.5%, якір +3% над верхнім" if m == "wide" else "🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -771,7 +771,10 @@ class ShortBot:
         if not NO_LOCK:
             self.anchor(sym, sum(qty for _, qty in rows), top)       # якорь раньше сетки: без защиты не продаём
         for price, qty in rows:
-            if TRIG and self.brk():              # пробой: Sell-стоп ниже цены, при падении до уровня — вход по рынку
+            if TRIG and self.brk() and MODE == "wide2":   # пробой триггер-лимиткой: после срабатывания лимит на уровне (мейкер, комиссия ниже)
+                self.order("g", sym, "Sell", qty, SHORT, price, tif="GTC",
+                           triggerPrice=str(price), triggerDirection=2, triggerBy="LastPrice")
+            elif TRIG and self.brk():              # пробой: Sell-стоп ниже цены, при падении до уровня — вход по рынку
                 self.order("g", sym, "Sell", qty, SHORT, None,
                            triggerPrice=str(price), triggerDirection=2, triggerBy="LastPrice")
             elif TRIG:                             # Sell тригером: маржа нужна, только когда сработал
@@ -795,8 +798,8 @@ class ShortBot:
         lev, rows = plan
         self.hedge(sym, lev)
         for price, qty in rows:
-            if MODE == "wide2":                  # пробой вверх: Buy-стоп выше цены, вход по рынку
-                self.order("b", sym, "Buy", qty, LONG, None, triggerPrice=str(price), triggerDirection=1, triggerBy="LastPrice")
+            if MODE == "wide2":                  # пробой вверх: Buy триггер-лимитка выше цены (мейкер)
+                self.order("b", sym, "Buy", qty, LONG, price, tif="GTC", triggerPrice=str(price), triggerDirection=1, triggerBy="LastPrice")
             else:
                 self.order("b", sym, "Buy", qty, LONG, price, tif="GTC", triggerPrice=str(price), triggerDirection=2, triggerBy="LastPrice")
         slot["hi"] = str(rows[0][0])
