@@ -14,7 +14,7 @@ TRAIN_SHARE = 0.6           # перша частина свічок — під�
 STREAK_NEED = 3             # скільки поспіль свіжих вікон лідер має лишатись у плюсі, щоб віддати його на реал
 APPLY_COOL = 6 * 3600       # не частіше разу на 6 годин
 SAFE_EMERG = 7.5            # автозастосування: аварійний стоп не далі за 7.5% (10% лише вручну)
-LIVE_ENTRIES = ("pullback", "break")     # типи входу, які бот уміє на реалі
+LIVE_ENTRIES = ("pullback", "break", "both")     # типи входу, які бот уміє на реалі
 MARGIN = 1.15               # новий має бути на 15% кращим за поточні параметри
 
 SPACE = {
@@ -295,7 +295,7 @@ class Lab:
     def apply(self, p, how):
         p = norm(p)
         if p["entry"] not in LIVE_ENTRIES:
-            return self.say("🧪 лабораторія: режим «в обидва боки» поки що тільки в тестах, на реал бот його не вміє. Параметри не змінено")
+            return self.say("🧪 лабораторія: цей тип входу бот не вміє, на реал бот його не вміє. Параметри не змінено")
         self.on_apply(p)
         self.last_apply = time.time()
         self.applied.append({"t": int(time.time()), "p": p, "how": how})

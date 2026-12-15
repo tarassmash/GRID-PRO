@@ -646,6 +646,10 @@ class ShortBot:
         c[MODE] = (time.time(), r)
         return r
 
+    def both(self):
+        """Режим «в обидва боки» (Авто): шорт-сітка вище ціни і лонг-сітка нижче, кожна на половині позиції, свої тейки й стопи."""
+        return MODE == "auto" and AUTO_P.get("entry") == "both"
+
     def brk(self):
         """Вход на пробой (режим «Авто»): Sell-стопы НИЖЕ цены, срабатывают при падении, по рынку."""
         return MODE == "auto" and AUTO_P.get("entry") == "break"
@@ -689,7 +693,9 @@ class ShortBot:
                         continue
                     rng = (hi / lo - 1) * 100
                     # тренд вниз: за сутки минус и за час не растёт; запас хода: суточный размах хватает на 1.5% с запасом
-                    if MODE == "auto" and AUTO_P.get("entry") == "break":     # пробой: рухливі монети, що зараз не ростуть
+                    if MODE == "auto" and AUTO_P.get("entry") == "both":       # в обидва боки: рухливі монети без різкого руху за годину
+                        ok = rng >= 8 and abs(last / prev1h - 1) * 100 < 3
+                    elif MODE == "auto" and AUTO_P.get("entry") == "break":     # пробой: рухливі монети, що зараз не ростуть
                         ok = last <= prev1h and rng >= 8
                     elif MODE in ("wide", "auto"):       # самая подвижная монета, которая прямо сейчас не пампит
                         ok = last <= prev1h * 1.02 and rng >= 8
@@ -724,7 +730,7 @@ class ShortBot:
         return self._scan
 
     # ---------- шорт-сетка с якорем ----------
-    def plan(self, sym):
+    def plan(self, sym, side=SHORT):
         """Цены и количество для Sell-сетки на POS USDT или None, если лот биржи в это не помещается."""
         i = self.instruments()[sym]
         lot, tick = i["lotSizeFilter"], Decimal(i["priceFilter"]["tickSize"])
@@ -732,10 +738,11 @@ class ShortBot:
         lev = Decimal(i["leverageFilter"]["maxLeverage"])
         _, _, ask = self.api.bbo(sym)
         rows = []
+        pz = POS / 2 if self.both() else POS
         for n in range(LEVELS):
             off = Decimal(str(AUTO_P["step"])) / 100 * (2 ** n - 1) if MODE == "auto" else WIDE_STEP * (2 ** n - 1) if MODE == "wide" else FAST_OFFS[n] if MODE == "fast" and n < len(FAST_OFFS) else GRID * (2 ** n - 1)
-            price = q(ask * (1 - FIRST - off), tick) if self.brk() else q(ask * (1 + FIRST + off), tick, up=True)
-            qty = q(POS / LEVELS / price, step) if MODE != "wide" else q(POS * WIDE_LOT ** n / sum(WIDE_LOT ** k for k in range(LEVELS)) / price, step)
+            price = q(ask * (1 - FIRST - off), tick) if (self.brk() or side == LONG) else q(ask * (1 + FIRST + off), tick, up=True)
+            qty = q(pz / LEVELS / price, step) if MODE != "wide" else q(POS * WIDE_LOT ** n / sum(WIDE_LOT ** k for k in range(LEVELS)) / price, step)
             floor = max(Decimal(lot.get("minOrderQty") or "0"), q(Decimal(lot.get("minNotionalValue") or "5") / price, step, up=True))
             if qty < floor and floor <= qty * Decimal("1.25") + step:     # чуть не дотянули до минимума биржи: берём минимальный лот (до +25%)
                 qty = floor
@@ -778,6 +785,19 @@ class ShortBot:
         slot.update(t=time.time(), low=str(rows[0][0]), anchor=str(top), gap=str(ANCHOR))
         self.say(f"{sym}: Sell-сітка {len(rows)} ордерів{'' if NO_LOCK else ' + якір ' + str(top)}, плече {lev:f}x · продажі: "
                  + ", ".join(f"{qty} по {price}" for price, qty in rows))
+
+    def place_long(self, sym, slot):
+        """Режим «в обидва боки»: Buy-тригери НИЖЧЕ ціни (при падінні до рівня — лімітка на купівлю), половина позиції."""
+        plan = self.plan(sym, LONG)
+        if not plan:
+            raise BybitError("лот менше мінімуму біржі")
+        lev, rows = plan
+        self.hedge(sym, lev)
+        for price, qty in rows:
+            self.order("b", sym, "Buy", qty, LONG, price, tif="GTC", triggerPrice=str(price), triggerDirection=2, triggerBy="LastPrice")
+        slot["hi"] = str(rows[0][0])
+        self.save()
+        self.say(f"{sym}: Buy-сітка {len(rows)} ордерів, плече {lev:f}x · купівлі: " + ", ".join(f"{qty} по {price}" for price, qty in rows))
 
     def drop(self, sym, why, cool=COOLDOWN):
         """Убрать монету. Если пока снимали ордера открылась позиция — монета остаётся под присмотром."""
@@ -861,6 +881,17 @@ class ShortBot:
         short, long_ = pos.get(SHORT), pos.get(LONG)
         waiting = ", ".join(f"{o.get('leavesQty') or o['qty']} по {o['price']}" for o in sells)
         pnl = sum(float(p.get("unrealisedPnl") or 0) for p in pos.values())
+        if self.both():
+            buys = sorted((o for o in mine if kind(o) == "ss1b"), key=lambda o: -Decimal(o["price"]))
+            ltake = next((o["price"] for o in mine if kind(o) == "ss1u"), None)
+            lines = []
+            for name, p, tk, st_, wt in (("Шорт", short, take, slot.get("sl"), sells), ("Лонг", long_, ltake, slot.get("lsl"), buys)):
+                if p:
+                    lines.append(f"{name}: {p['size']} по {p['avgPrice']}, зараз {float(p.get('unrealisedPnl') or 0):+.2f} USDT · тейк {tk or 'ставиться'} · стоп {st_ or 'ставиться'}")
+                elif wt:
+                    lines.append(f"{name}: чекає " + ", ".join(f"{o.get('leavesQty') or o['qty']} по {o['price']}" for o in wt))
+            return {"symbol": sym, "title": "в обидва боки: " + ("позиції відкриті" if short or long_ else "чекає на ціну"),
+                    "lines": lines or ["заявки ставляться"], "pnl": pnl, "lock": False, "sig": 0}
         if slot.get("lock") or (short and long_):
             title = "замок, бот не чіпає"
             lines = [f"{name}: {p['size']} по {p['avgPrice']}, зараз {float(p.get('unrealisedPnl') or 0):+.2f} USDT"
@@ -1087,7 +1118,127 @@ class ShortBot:
         self.save()
         self.say(f"{sym}: аварійний стоп {stop} ({emerg * 100:.1f}% над входом {avg}); м'який {soft_p * 100:.1f}% з витримкою {hold // 60} хв{tr_txt}")
 
+    def long_stop(self, sym, slot, long_):
+        """Дзеркало short_stop для лонга: м'який стоп (ціна нижча за вхід на SHORT_STOP і не повертається hold) і аварійний на біржі."""
+        soft_p, hold, emerg, trail = self.stop_cfg()
+        avg = Decimal(long_["avgPrice"])
+        soft = avg * (1 - soft_p)
+        pr = self.api.price(sym)
+        if pr > soft:
+            if slot.pop("labove", None):
+                self.save()
+        else:
+            if not slot.get("labove"):
+                slot["labove"] = time.time()
+                self.save()
+            if time.time() - slot["labove"] >= hold:
+                self.order("x", sym, "Sell", Decimal(long_["size"]), LONG, reduce_only=True)
+                slot["lclosed"] = True
+                return self.say(f"{sym}: ціна нижче {soft:.6g} вже {hold // 60} хв без повернення, закриваю лонг {long_['size']} по ринку")
+        cfg = f"{emerg}|{trail}"
+        if slot.get("lsl_avg") and abs(avg / Decimal(slot["lsl_avg"]) - 1) < Decimal("0.0005") and slot.get("lsl_cfg") == cfg \
+                and Decimal(long_.get("stopLoss") or "0") > 0:
+            return
+        if time.time() - slot.get("lsl_try", 0) < 10:
+            return
+        slot["lsl_try"] = time.time()
+        tick = self.tick_of(sym)
+        stop = avg * (1 - emerg)
+        liq = Decimal(long_.get("liqPrice") or "0")
+        if liq > 0 and liq * (1 + STEP) > stop:
+            stop = liq * (1 + STEP)
+        stop = q(stop, tick, up=True)
+        price = self.api.price(sym)
+        if price <= stop:
+            self.order("x", sym, "Sell", Decimal(long_["size"]), LONG, reduce_only=True)
+            self.say(f"{sym}: ціна {price} вже нижче стопа {stop}, закриваю лонг {long_['size']} по ринку")
+            slot["lclosed"] = True
+            return
+        self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": LONG, "tpslMode": "Full",
+                                                "stopLoss": str(stop), "slTriggerBy": "LastPrice", "slOrderType": "Market"}, ("34040",))
+        slot["lsl"], slot["lsl_avg"], slot["lsl_cfg"] = str(stop), str(avg), cfg
+        tr_txt = ""
+        if trail:
+            try:
+                act = q(avg * (1 + Decimal(str(trail[0])) / 100), tick, up=True)
+                dist = q(avg * Decimal(str(trail[1])) / 100, tick, up=True)
+                if act > price:
+                    self.post("/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": LONG, "tpslMode": "Full",
+                                                            "trailingStop": str(dist), "activePrice": str(act)}, ("34040",))
+                    tr_txt = f", трейлінг {dist} від {act}"
+            except BybitError as e:
+                tr_txt = f", трейлінг не виставлено: {e}"
+        self.save()
+        self.say(f"{sym}: аварійний стоп лонга {stop} ({emerg * 100:.1f}% під входом {avg}); м'який {soft_p * 100:.1f}% з витримкою {hold // 60} хв{tr_txt}")
+
+    def manage_both(self, sym, slot, orders, pos):
+        """Режим «в обидва боки»: дві незалежні сітки (шорт вище, лонг нижче), на кожній свій тейк і стопи."""
+        mine = [o for o in orders if str(o.get("orderLinkId") or "").startswith(PREFIX)]
+        sells = [o for o in mine if kind(o) == "ss1g"]
+        takes = [o for o in mine if kind(o) == "ss1t"]
+        buys = [o for o in mine if kind(o) == "ss1b"]
+        ltakes = [o for o in mine if kind(o) == "ss1u"]
+        short, long_ = pos.get(SHORT), pos.get(LONG)
+        tick = self.tick_of(sym)
+        if short or long_:
+            if not slot.get("had"):
+                slot["had"] = True
+                self.save()
+        if short:
+            self.short_stop(sym, slot, short)
+            if not slot.get("closed"):
+                size, target = Decimal(short["size"]), q(Decimal(short["avgPrice"]) * (1 - TP), tick)
+                if not (len(takes) == 1 and Decimal(takes[0]["price"]) == target and Decimal(takes[0]["qty"]) == size):
+                    self.cancel(sym, takes)
+                    self.order("t", sym, "Buy", size, SHORT, target, reduce_only=True, tif="GTC")
+                    self.say(f"{sym}: шорт {size}, тейк {target}, стоп {slot.get('sl')}")
+        else:
+            for k in ("closed", "above", "sl", "sl_avg", "sl_cfg"):
+                slot.pop(k, None)
+            if takes:
+                self.cancel(sym, takes)
+        if long_:
+            self.long_stop(sym, slot, long_)
+            if not slot.get("lclosed"):
+                size, target = Decimal(long_["size"]), q(Decimal(long_["avgPrice"]) * (1 + TP), tick, up=True)
+                if not (len(ltakes) == 1 and Decimal(ltakes[0]["price"]) == target and Decimal(ltakes[0]["qty"]) == size):
+                    self.cancel(sym, ltakes)
+                    self.order("u", sym, "Sell", size, LONG, target, reduce_only=True, tif="GTC")
+                    self.say(f"{sym}: лонг {size}, тейк {target}, стоп {slot.get('lsl')}")
+        else:
+            for k in ("lclosed", "labove", "lsl", "lsl_avg", "lsl_cfg"):
+                slot.pop(k, None)
+            if ltakes:
+                self.cancel(sym, ltakes)
+        if short or long_:
+            price = self.api.price(sym)
+            if not short and sells and price < Decimal(slot.get("low") or "0") * (1 - FIRST - FOLLOW):
+                self.cancel(sym, sells)
+            if not long_ and buys and price > Decimal(slot.get("hi") or "1e18") * (1 + FIRST + FOLLOW):
+                self.cancel(sym, buys)
+        if slot.get("closed") or slot.get("lclosed"):
+            return
+        if not short and not long_:
+            if slot.get("had"):
+                return self.drop(sym, "позиції закриті (тейк, стоп або вручну)", cool=0)
+            if (sells or buys) and abs(self.hour_rise(sym)) >= self.pump_lim():
+                self.cancel(sym, sells + buys)
+                return self.drop(sym, f"різкий рух {self.hour_rise(sym):+.1f}% за годину, заявки зняті", cool=PUMP_COOL * 3)
+            if time.time() - slot.get("t", 0) > IDLE_SEC and (sells or buys):
+                return self.drop(sym, "немає угод 15 хв — беру іншу монету")
+        if getattr(self, "expo_full", False) and not short and not long_:
+            return self.cancel(sym, sells + buys)
+        try:
+            if not short and not sells:
+                self.place_grid(sym, slot)
+            if not long_ and not buys:
+                self.place_long(sym, slot)
+        except (BybitError, KeyError) as e:
+            return self.drop(sym, f"сітку не виставлено: {e}")
+
     def manage(self, sym, slot, orders, pos):
+        if self.both():
+            return self.manage_both(sym, slot, orders, pos)
         mine = [o for o in orders if str(o.get("orderLinkId") or "").startswith(PREFIX)]
         sells = [o for o in mine if kind(o) == "ss1g"]
         takes = [o for o in mine if kind(o) == "ss1t"]
@@ -1469,7 +1620,7 @@ class ShortBot:
         for sym, slot in self.st["slots"].items():
             pos = positions.get(sym, {})
             pnl = sum(float(p.get("unrealisedPnl") or 0) for p in pos.values())
-            text = "🔒 замок" if SHORT in pos and LONG in pos else \
+            text = ("шорт " + pos[SHORT]["size"] + ", лонг " + pos[LONG]["size"] if self.both() else "🔒 замок") if SHORT in pos and LONG in pos else \
                    "шорт " + pos[SHORT]["size"] if SHORT in pos else "чекає на ціну"
             rows.append({"symbol": sym, "text": text, "pnl": pnl})
         for sym, t in self.st["trig"].items():
