@@ -26,7 +26,7 @@ SPACE = {
     "emerg": (5.0, 6.0, 7.5, 10.0),
     "trail": (None, (0.5, 0.3), (0.5, 0.5), (1.0, 0.3), (1.0, 0.5), (1.0, 1.0), (1.5, 0.5)),
     "pump": (0.0, 2.0, 3.0, 5.0),
-    "entry": ("pullback", "break"),     # відкат: Sell-тригери ВИЩЕ ціни (ловимо відскок); пробій: Sell-стопи НИЖЧЕ ціни (входимо, коли ціна пробила вниз)
+    "entry": ("pullback", "break", "both"),     # відкат: Sell-тригери ВИЩЕ ціни (ловимо відскок); пробій: Sell-стопи НИЖЧЕ ціни (входимо, коли ціна пробила вниз)
 }
 KEYS = tuple(SPACE)
 
@@ -135,6 +135,27 @@ def metrics(trades, ncoins, hours):
             "dd": round(dd, 3), "worst": round(min((t[1] for t in trades), default=0.0), 3), "h": round(hours, 1)}
 
 
+_INV = {}
+
+
+def inverted(cs):
+    """Дзеркало серії (1/ціна): лонг на ній — це шорт на дзеркалі. Для двостороннього режиму."""
+    k = (id(cs), len(cs), cs[-1][0])
+    if k not in _INV:
+        if len(_INV) > 300:
+            _INV.clear()
+        _INV[k] = [(t, 1 / o, 1 / l, 1 / h, 1 / c) for t, o, h, l, c in cs]
+    return _INV[k]
+
+
+def sim2(cs, p, lo, hi):
+    """Для режиму both: шорт-сітка вище ціни і лонг-сітка нижче, кожна на половині позиції, свої тейки й стопи."""
+    if p.get("entry") != "both":
+        return simulate(cs, p, lo, hi)
+    q = dict(p, entry="pullback")
+    return [(t, v / 2) for t, v in simulate(cs, q, lo, hi) + simulate(inverted(cs), q, lo, hi)]
+
+
 def evaluate(data, p):
     """Підбір на першій частині свічок, перевірка на останній. data: {sym: [свічки]}."""
     tr, va = [], []
@@ -144,8 +165,8 @@ def evaluate(data, p):
         if n < 300:
             continue
         sp = int(n * TRAIN_SHARE)
-        tr += simulate(cs, p, 0, sp)
-        va += simulate(cs, p, sp, n)
+        tr += sim2(cs, p, 0, sp)
+        va += sim2(cs, p, sp, n)
         nc += 1
         h_tr, h_va = max(h_tr, sp / 60), max(h_va, (n - sp) / 60)
     if not nc:
@@ -273,7 +294,7 @@ class Lab:
     def apply(self, p, how):
         p = norm(p)
         if p["entry"] != "pullback":
-            return self.say("🧪 лабораторія: вхід на пробій поки що тільки в тестах, на реал бот його не вміє. Параметри не змінено")
+            return self.say("🧪 лабораторія: цей тип входу (пробій / в обидва боки) поки що тільки в тестах, на реал бот його не вміє. Параметри не змінено")
         self.on_apply(p)
         self.last_apply = time.time()
         self.applied.append({"t": int(time.time()), "p": p, "how": how})
@@ -352,7 +373,7 @@ def curve(data, p, nb=48):
         if n < 300:
             continue
         sp = int(n * TRAIN_SHARE)
-        tr += simulate(cs, p, 0, sp) + simulate(cs, p, sp, n)
+        tr += sim2(cs, p, 0, sp) + sim2(cs, p, sp, n)
         nc += 1
         t0 = cs[0][0] if t0 is None else min(t0, cs[0][0])
         t1 = cs[-1][0] if t1 is None else max(t1, cs[-1][0])
@@ -370,5 +391,5 @@ def curve(data, p, nb=48):
 
 def describe(p):
     t = f"трейлінг {p['trail'][1]}% з {p['trail'][0]}%" if p.get("trail") else "без трейлінгу"
-    return (("пробій (Sell-стопи нижче ціни), " if p.get("entry") == "break" else "відкат (Sell-тригери вище ціни), ") + f"{p['levels']} рівнів, перший +{p['first']}%, крок {p['step']}%, тейк {p['tp']}%, м'який стоп {p['soft']}% "
+    return (({"break": "пробій (Sell-стопи нижче ціни), ", "both": "в обидва боки (шорт вище, лонг нижче), "}.get(p.get("entry"), "відкат (Sell-тригери вище ціни), ")) + f"{p['levels']} рівнів, перший +{p['first']}%, крок {p['step']}%, тейк {p['tp']}%, м'який стоп {p['soft']}% "
             f"після {p['hold']} хв, аварійний {p['emerg']}%, {t}, пауза пампу {'+' + str(p['pump']) + '%/год' if p['pump'] else 'вимкнена'}")
