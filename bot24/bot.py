@@ -265,6 +265,7 @@ EXIT_CVD = Decimal("-0.15")    # …и CVD за 3 минуты отрицате�
 EXIT_OI = Decimal("-0.003")    # …и открытый интерес за 15 минут упал на 0.3%+
 PUMP_TRAIL = Decimal("0.025")   # ультра: трейлинг на лонг-ноге замка — тянется за пампом вверх, закрывается на развороте (2.5% от макс.)
 TRAIL = Decimal("0.025")       # трейлинг-стоп на шорте: 1.2% от цены
+FLIP_ON = False          # розворот на +2.5% вимкнено (повернуто стоп 7.5% без розвороту)
 NO_LOCK = True                 # без замков и якорей: на каждом шорте стоп SHORT_STOP над средней входа, монеты с ростом за час ≥ HOUR_PUMP на паузе
 SHORT_STOP = Decimal("0.025")  # мягкий стоп шорта: цена выше средней входа на 2.5% и не возвращалась SOFT_SEC — закрываем по рынку
 SOFT_SEC = 35 * 60             # выдержка мягкого стопа (ложные проколы не выбивают)
@@ -1404,8 +1405,12 @@ class ShortBot:
                 self.short_stop(sym, slot, short)
                 if slot.get("closed"):
                     return
-                if MODE == "wide":
+                if MODE == "wide" and FLIP_ON:
                     self.flip_orders(sym, slot, short, mine, sells)
+                elif MODE == "wide":                     # розворот вимкнено: прибрати лишки flip-ордерів, лишається аварійний стоп 7.5%
+                    old = [o for o in mine if kind(o) in (PREFIX + "f", PREFIX + "n")]
+                    if old:
+                        self.cancel(sym, old)
                 if slot.get("sl"):                       # Sell выше стопа не нужны: после стопа позиция бы открылась заново
                     for o in [o for o in sells if Decimal(o["price"]) >= Decimal(slot["sl"])]:
                         self.cancel(sym, [o])
