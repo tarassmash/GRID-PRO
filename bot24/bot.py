@@ -226,7 +226,7 @@ FIRST_CHOICES = (0.5, 1, 2, 3)       # на сколько процентов в
 POS = Decimal("50")           # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
 MAX_SLOTS = 20                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
-MODES = {"wide": (4, Decimal("0.005"), Decimal("0.005"), Decimal("0.97"), 20, 5, None, Decimal("0.03"), True)}     # остался один режим: широкая сетка
+MODES = {"wide": (4, Decimal("0.01"), Decimal("0.005"), Decimal("0.97"), 20, 5, None, Decimal("0.03"), True)}     # остался один режим: широкая сетка
 MODES["wide2"] = MODES["wide"]     # «Широка в обидва боки»: те саме, але і шорт-сітка нижче ціни, і лонг-сітка вище, обидві на пробій
 MODE = "wide"
 AUTO_P = {"levels": 3, "first": 1.0, "step": 1.0, "tp": 0.5, "soft": 2.5, "hold": 35, "emerg": 7.5, "trail": None, "pump": 3.0, "entry": "pullback"}   # параметри режиму «Авто»: їх підбирає лабораторія (вкладка «Лаб»)
@@ -239,7 +239,7 @@ def set_auto(p):
 
 
 set_auto(AUTO_P)
-WIDE_STEP = Decimal("0.01")                     # широкая сетка геометрическая: уровни +0.5%, +1.5%, +3.5%, +7.5% (разрыв ×2: 1%, 2%, 4%)
+WIDE_STEP = Decimal("0.02")                     # широкая сетка (растянута ×2) геометрическая: уровни +1%, +3%, +7%, +15% (разрыв ×2: 2%, 4%, 8%)
 WIDE_LOT = Decimal("1.5")                       # …лоты растут ×1.5: ≈5.5, 8.3, 12.5, 18.7 USDT, всего 45 на монету (Bybit: не больше 10 условных ордеров на монету)
 WIDE_POS = 45
 WIDE_TURNOVER = 5e6
@@ -499,7 +499,7 @@ class ShortBot:
                 POS = Decimal(WIDE_POS)
                 self.st["pos"] = WIDE_POS
             self.save()
-        self.say("режим: " + ("↕️ широка в обидва боки: 20 найрухливіших монет, шорт-сітка 4 стопи нижче ціни (−0.5/−1.5/−3.5/−7.5%) і лонг-сітка 4 стопи вище (+0.5/+1.5/+3.5/+7.5%), входи тригер-лімітками на пробій (мейкер, менша комісія), лоти ×1.5, тейк 0.5%, на кожну сторону повна позиція" if m == "wide2" else "🤖 авто: параметри з лабораторії — " + lab.describe(AUTO_P) if m == "auto" else "📏 широка сітка: 20 найрухливіших монет паралельно, на кожній геометрична сітка з 4 тригер-продажів (+0.5%, +1.5%, +3.5%, +7.5%), лоти ×1.5 (≈5.5…18.7 USDT), 45 USDT на монету, тейк 0.5%, якір +3% над верхнім" if m == "wide" else "🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
+        self.say("режим: " + ("↕️ широка в обидва боки: 20 найрухливіших монет, шорт-сітка 4 стопи нижче ціни (−1/−3/−7/−15%) і лонг-сітка 4 стопи вище (+1/+3/+7/+15%), входи тригер-лімітками на пробій (мейкер, менша комісія), лоти ×1.5, тейк 0.5%, на кожну сторону повна позиція" if m == "wide2" else "🤖 авто: параметри з лабораторії — " + lab.describe(AUTO_P) if m == "auto" else "📏 широка сітка: 20 найрухливіших монет паралельно, на кожній геометрична сітка з 4 тригер-продажів (+0.5%, +1.5%, +3.5%, +7.5%), лоти ×1.5 (≈5.5…18.7 USDT), 45 USDT на монету, тейк 0.5%, якір +3% над верхнім" if m == "wide" else "🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -2055,7 +2055,7 @@ $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і 
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("tp").onchange=()=>{$("tp").dataset.touched="1"};
 $("first").onchange=()=>{$("first").dataset.touched="1"};
-$("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}if($("mode").value==="wide"||$("mode").value==="wide2"){$("pos").value="45";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"],wide:["0.5","0.5"],wide2:["0.5","0.5"],auto:["1","0.5"]}[$("mode").value];
+$("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}if($("mode").value==="wide"||$("mode").value==="wide2"){$("pos").value="45";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"],wide:["1","0.5"],wide2:["1","0.5"],auto:["1","0.5"]}[$("mode").value];
  $("first").value=d[0];$("tp").value=d[1];$("first").dataset.touched="1";$("tp").dataset.touched="1"};
 $("pos").onchange=()=>{$("pos").dataset.touched="1"};
 poll();hourLine();setInterval(hourLine,30000);setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
@@ -2190,6 +2190,8 @@ def main():
     if BOT.st.get("mode") in MODES:
         MODE = BOT.st["mode"]
         LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[MODE]
+    if MODE in ("wide", "wide2") and BOT.st.get("first") == 0.5:
+        BOT.st.pop("first", None)                # сетка растянута ×2: перша заявка +1% за замовчуванням
     if BOT.st.get("first") in FIRST_CHOICES:
         FIRST = Decimal(str(BOT.st["first"])) / 100
     if BOT.st.get("tp") in TP_CHOICES:
