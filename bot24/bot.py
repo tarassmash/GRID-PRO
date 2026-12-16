@@ -265,6 +265,7 @@ EXIT_CVD = Decimal("-0.15")    # …и CVD за 3 минуты отрицате�
 EXIT_OI = Decimal("-0.003")    # …и открытый интерес за 15 минут упал на 0.3%+
 PUMP_TRAIL = Decimal("0.025")   # ультра: трейлинг на лонг-ноге замка — тянется за пампом вверх, закрывается на развороте (2.5% от макс.)
 TRAIL = Decimal("0.025")       # трейлинг-стоп на шорте: 1.2% от цены
+WSCALE = Decimal(1)       # кнопка «Сітка ×2»: множник ширини широкої сітки (1 або 2), міняється, поки бот стоїть
 FLIP_ON = False          # розворот на +2.5% вимкнено (повернуто стоп 7.5% без розвороту)
 NO_LOCK = True                 # без замков и якорей: на каждом шорте стоп SHORT_STOP над средней входа, монеты с ростом за час ≥ HOUR_PUMP на паузе
 SHORT_STOP = Decimal("0.025")  # мягкий стоп шорта: цена выше средней входа на 2.5% и не возвращалась SOFT_SEC — закрываем по рынку
@@ -459,6 +460,17 @@ class ShortBot:
             if MODE == "auto":
                 LEVELS, FIRST, TP = MODES["auto"][0], MODES["auto"][1], MODES["auto"][2]
             self.save()
+
+    def set_wscale(self, v):
+        """Кнопка «Сітка ×2»: 1 або 2; міняється тільки поки бот зупинений."""
+        global WSCALE
+        with self.lock:
+            if self.st["enabled"] or v not in (1, 2) or Decimal(v) == WSCALE:
+                return
+            WSCALE = Decimal(v)
+            self.st["wscale"] = v
+            self.save()
+        self.say("ширина сітки ×2: " + ("увімкнено — рівні +2/+6/+14/+30%" if v == 2 else "вимкнено"))
 
     def set_first(self, v):
         """Первая Sell: 1, 2 или 3% над ценой; выбирается перед запуском (пока бот стоит)."""
@@ -743,7 +755,8 @@ class ShortBot:
         for n in range(LEVELS):
             off = Decimal(str(AUTO_P["step"])) / 100 * (2 ** n - 1) if MODE == "auto" else WIDE_STEP * (2 ** n - 1) if MODE in ("wide", "wide2") else FAST_OFFS[n] if MODE == "fast" and n < len(FAST_OFFS) else GRID * (2 ** n - 1)
             down = (side == SHORT and self.brk()) or (side == LONG and MODE != "wide2")
-            price = q(ask * (1 - FIRST - off), tick) if down else q(ask * (1 + FIRST + off), tick, up=True)
+            sc = WSCALE if MODE in ("wide", "wide2") else 1
+            price = q(ask * (1 - (FIRST + off) * sc), tick) if down else q(ask * (1 + (FIRST + off) * sc), tick, up=True)
             qty = q(pz / LEVELS / price, step) if MODE not in ("wide", "wide2") else q(pz * WIDE_LOT ** n / sum(WIDE_LOT ** k for k in range(LEVELS)) / price, step)
             floor = max(Decimal(lot.get("minOrderQty") or "0"), q(Decimal(lot.get("minNotionalValue") or "5") / price, step, up=True))
             if qty < floor and floor <= qty * Decimal("1.25") + step:     # чуть не дотянули до минимума биржи: берём минимальный лот (до +25%)
@@ -1820,7 +1833,7 @@ class ShortBot:
                 "available": self.view.get("available"), "day_start": float(day) if day else None,
                 "locked": bool(self.st.get("locked")),
                 "limit": float(Decimal(day) * (1 - DAY_LOSS)) if day else None,
-                "enabled": self.st["enabled"], "slots": COMBO_SLOTS * 3 if base == "combo" else MAX_SLOTS, "mode": base,
+                "wscale": int(WSCALE), "enabled": self.st["enabled"], "slots": COMBO_SLOTS * 3 if base == "combo" else MAX_SLOTS, "mode": base,
                 "first": 3.0 if base == "combo" else float(FIRST * 100), "tp": 3.0 if base == "combo" else float(TP * 100),
                 "pos": 5 if base == "combo" else int(POS), "stats": self.stats(), "pos_choices": list(POS_CHOICES),
                 "closing": not self.st["enabled"] and bool(self.st["slots"] or self.st["trig"]),
@@ -1853,7 +1866,7 @@ td.cur{outline:2px solid #e0a526;outline-offset:-2px}
 #go{width:100%;padding:13px 8px;margin:6px 0;border:1px solid #2c3340;border-radius:10px;background:#232b38;color:#fff;font-size:15px;cursor:pointer}#go:disabled{opacity:.5}
 h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-top:4px}details{text-align:left;font-size:13px;color:#aab1bd;margin-top:10px}
 </style></head><body><main>
-<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="wide">📏 Широка сітка</option><option value="wide2">↕️ Широка в обидва боки</option></select></div>
+<div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="wide">📏 Широка сітка</option><option value="wide2">↕️ Широка в обидва боки</option></select> <button id="ws" style="font-size:13px;padding:4px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px">↔️ Сітка ×2: вимк</button></div>
 <button id="b" disabled>…</button>
 <div id="pw" style="margin:6px 0"><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.5">+0.5%</option><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Тейк (нижче середньої): <select id="tp" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.3">0.3%</option><option value="0.5">0.5%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="3">3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
@@ -1879,6 +1892,7 @@ function card(left,right,rcls,lines,why){const c=el("div",undefined,"card"),h=el
  h.append(el("b",left));if(right)h.append(el("span",right,rcls));c.append(h);
  for(const t of lines||[])c.append(el("div",t));if(why)c.append(el("div",why,"why"));return c}
 function posUi(){const tp=$("tp");tp.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!tp.dataset.touched)tp.value=String(S.tp);
+ {const w=$("ws");if(w){w.disabled=S.enabled||S.closing;w.textContent="↔️ Сітка ×2: "+(S.wscale===2?"УВІМК":"вимк");w.style.borderColor=S.wscale===2?"#e0b341":"#2c3340"}}
  const f=$("first");f.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!f.dataset.touched)f.value=String(S.first);
  const m=$("mode");m.disabled=S.enabled||S.closing;if(S.enabled||S.closing||!m.dataset.touched)m.value=S.mode;const au=m.value==="auto";
  const sel=$("pos");if(!sel.options.length){S.pos_choices.forEach(v=>sel.append(new Option(v,v)));sel.dataset.touched=""}
@@ -2055,6 +2069,7 @@ $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і 
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("tp").onchange=()=>{$("tp").dataset.touched="1"};
 $("first").onchange=()=>{$("first").dataset.touched="1"};
+$("ws").onclick=async()=>{$("ws").disabled=true;await fetch("/api/wscale",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:S.wscale===2?1:2})});poll()};
 $("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}if($("mode").value==="wide"||$("mode").value==="wide2"){$("pos").value="45";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"],wide:["1","0.5"],wide2:["1","0.5"],auto:["1","0.5"]}[$("mode").value];
  $("first").value=d[0];$("tp").value=d[1];$("first").dataset.touched="1";$("tp").dataset.touched="1"};
 $("pos").onchange=()=>{$("pos").dataset.touched="1"};
@@ -2145,6 +2160,10 @@ class Handler(BaseHTTPRequestHandler):
                 if 0 <= body["apply"] < len(top):
                     LAB.apply(top[body["apply"]]["p"], "вручну")
             return self._send(200, LAB.status())
+        if self.path == "/api/wscale" and (self.headers.get("Content-Type") or "").startswith("application/json"):
+            n = int(self.headers.get("Content-Length") or 0)
+            BOT.set_wscale(json.loads(self.rfile.read(n) or b"{}").get("v"))
+            return self._send(200, BOT.status())
         if self.path not in ("/api/toggle", "/api/reset", "/api/backtest") or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self._send(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length") or 0)
@@ -2190,6 +2209,9 @@ def main():
     if BOT.st.get("mode") in MODES:
         MODE = BOT.st["mode"]
         LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[MODE]
+    if BOT.st.get("wscale") in (1, 2):
+        global WSCALE
+        WSCALE = Decimal(BOT.st["wscale"])
     if MODE in ("wide", "wide2") and BOT.st.get("first") == 0.5:
         BOT.st.pop("first", None)                # сетка растянута ×2: перша заявка +1% за замовчуванням
     if BOT.st.get("first") in FIRST_CHOICES:
