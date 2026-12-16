@@ -240,6 +240,7 @@ def set_auto(p):
 
 set_auto(AUTO_P)
 WIDE_STEP = Decimal("0.02")                     # широкая сетка (растянута ×2) геометрическая: уровни +1%, +3%, +7%, +15% (разрыв ×2: 2%, 4%, 8%)
+WIDE_LOT2 = Decimal("1.75")                     # при «Сітка ×2» лоти ростуть швидше (більший об'єм на глибоких рівнях; ×2 не виходить: перший лот <5 USDT мінімуму біржі)
 WIDE_LOT = Decimal("1.5")                       # …лоты растут ×1.5: ≈5.5, 8.3, 12.5, 18.7 USDT, всего 45 на монету (Bybit: не больше 10 условных ордеров на монету)
 WIDE_POS = 45
 WIDE_TURNOVER = 5e6
@@ -461,6 +462,9 @@ class ShortBot:
                 LEVELS, FIRST, TP = MODES["auto"][0], MODES["auto"][1], MODES["auto"][2]
             self.save()
 
+    def lot_k(self):
+        return WIDE_LOT2 if WSCALE == 2 else WIDE_LOT
+
     def set_wscale(self, v):
         """Кнопка «Сітка ×2»: 1 або 2; міняється тільки поки бот зупинений."""
         global WSCALE
@@ -469,6 +473,9 @@ class ShortBot:
                 return
             WSCALE = Decimal(v)
             self.st["wscale"] = v
+            global TP
+            TP = Decimal("0.003") if v == 2 else Decimal("0.005")        # ×2: ближчий тейк, щоб закриватись на першому відкаті
+            self.st["tp"] = "0.3" if v == 2 else "0.5"
             self.save()
         self.say("ширина сітки ×2: " + ("увімкнено — рівні +2/+6/+14/+30%" if v == 2 else "вимкнено"))
 
@@ -503,6 +510,9 @@ class ShortBot:
             LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[m]
             self.st.pop("first", None)           # у каждого режима свои значения по умолчанию
             self.st.pop("tp", None)              # у каждого режима свой тейк по умолчанию
+            if WSCALE == 2 and m in ("wide", "wide2"):
+                TP = Decimal("0.003")
+                self.st["tp"] = "0.3"
             self.st["mode"] = m
             if m == "combo":
                 POS = Decimal(5)
@@ -757,7 +767,7 @@ class ShortBot:
             down = (side == SHORT and self.brk()) or (side == LONG and MODE != "wide2")
             sc = WSCALE if MODE in ("wide", "wide2") else 1
             price = q(ask * (1 - (FIRST + off) * sc), tick) if down else q(ask * (1 + (FIRST + off) * sc), tick, up=True)
-            qty = q(pz / LEVELS / price, step) if MODE not in ("wide", "wide2") else q(pz * WIDE_LOT ** n / sum(WIDE_LOT ** k for k in range(LEVELS)) / price, step)
+            qty = q(pz / LEVELS / price, step) if MODE not in ("wide", "wide2") else q(pz * self.lot_k() ** n / sum(self.lot_k() ** k for k in range(LEVELS)) / price, step)
             floor = max(Decimal(lot.get("minOrderQty") or "0"), q(Decimal(lot.get("minNotionalValue") or "5") / price, step, up=True))
             if qty < floor and floor <= qty * Decimal("1.25") + step:     # чуть не дотянули до минимума биржи: берём минимальный лот (до +25%)
                 qty = floor
@@ -2069,7 +2079,7 @@ $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і 
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("tp").onchange=()=>{$("tp").dataset.touched="1"};
 $("first").onchange=()=>{$("first").dataset.touched="1"};
-$("ws").onclick=async()=>{$("ws").disabled=true;await fetch("/api/wscale",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:S.wscale===2?1:2})});poll()};
+$("ws").onclick=async()=>{$("ws").disabled=true;$("tp").value=S.wscale===2?"0.5":"0.3";$("tp").dataset.touched="1";await fetch("/api/wscale",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:S.wscale===2?1:2})});poll()};
 $("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}if($("mode").value==="wide"||$("mode").value==="wide2"){$("pos").value="45";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"],wide:["1","0.5"],wide2:["1","0.5"],auto:["1","0.5"]}[$("mode").value];
  $("first").value=d[0];$("tp").value=d[1];$("first").dataset.touched="1";$("tp").dataset.touched="1"};
 $("pos").onchange=()=>{$("pos").dataset.touched="1"};
