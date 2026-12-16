@@ -221,15 +221,15 @@ class Bybit:
 # ---------- настройки стратегии ----------
 USE = Decimal("0.90")          # доля депозита в работе…
 POS_CHOICES = (5, 10, 25, 45, 50, 100, 200, 500)
-TP_CHOICES = ("0.3", "0.5", "1", "1.5", "3")   # тейк, % ниже средней цены шорта (выбирается перед запуском)
+TP_CHOICES = ("0.3", "0.5", "0.8", "1", "1.5", "3")   # тейк, % ниже средней цены шорта (выбирается перед запуском)
 FIRST_CHOICES = (0.5, 1, 2, 3)       # на сколько процентов выше цены стоит первая Sell (выбирается перед запуском)
 POS = Decimal("50")           # позиция по одной монете (стоимость вместе с плечом) не больше 50 USDT
 MAX_SLOTS = 20                 # монет одновременно, насколько хватает 90% депозита
 PER_STEP = 4                   # новых сеток за одну проверку, чтобы не оставлять открытые без присмотра
-MODES = {"wide": (4, Decimal("0.01"), Decimal("0.005"), Decimal("0.97"), 20, 5, None, Decimal("0.03"), True)}     # остался один режим: широкая сетка
+MODES = {"wide": (4, Decimal("0.01"), Decimal("0.008"), Decimal("0.97"), 20, 5, None, Decimal("0.03"), True)}     # остался один режим: широкая сетка
 MODES["wide2"] = MODES["wide"]     # «Широка в обидва боки»: те саме, але і шорт-сітка нижче ціни, і лонг-сітка вище, обидві на пробій
 MODE = "wide"
-AUTO_P = {"levels": 3, "first": 1.0, "step": 1.0, "tp": 0.5, "soft": 2.5, "hold": 35, "emerg": 7.5, "trail": None, "pump": 3.0, "entry": "pullback"}   # параметри режиму «Авто»: їх підбирає лабораторія (вкладка «Лаб»)
+AUTO_P = {"levels": 3, "first": 1.0, "step": 1.0, "tp": 0.8, "soft": 2.5, "hold": 35, "emerg": 7.5, "trail": None, "pump": 3.0, "entry": "pullback"}   # параметри режиму «Авто»: їх підбирає лабораторія (вкладка «Лаб»)
 LAB = None
 
 
@@ -474,8 +474,8 @@ class ShortBot:
             WSCALE = Decimal(v)
             self.st["wscale"] = v
             global TP
-            TP = Decimal("0.003") if v == 2 else Decimal("0.005")        # ×2: ближчий тейк, щоб закриватись на першому відкаті
-            self.st["tp"] = "0.3" if v == 2 else "0.5"
+            TP = Decimal("0.008")        # тейк 0.8% і зі, і без ×2
+            self.st["tp"] = "0.8"
             self.save()
         self.say("ширина сітки ×2: " + ("увімкнено — рівні +2/+6/+14/+30%" if v == 2 else "вимкнено"))
 
@@ -510,9 +510,6 @@ class ShortBot:
             LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[m]
             self.st.pop("first", None)           # у каждого режима свои значения по умолчанию
             self.st.pop("tp", None)              # у каждого режима свой тейк по умолчанию
-            if WSCALE == 2 and m in ("wide", "wide2"):
-                TP = Decimal("0.003")
-                self.st["tp"] = "0.3"
             self.st["mode"] = m
             if m == "combo":
                 POS = Decimal(5)
@@ -521,7 +518,7 @@ class ShortBot:
                 POS = Decimal(WIDE_POS)
                 self.st["pos"] = WIDE_POS
             self.save()
-        self.say("режим: " + ("↕️ широка в обидва боки: 20 найрухливіших монет, шорт-сітка 4 стопи нижче ціни (−1/−3/−7/−15%) і лонг-сітка 4 стопи вище (+1/+3/+7/+15%), входи тригер-лімітками на пробій (мейкер, менша комісія), лоти ×1.5, тейк 0.5%, на кожну сторону повна позиція" if m == "wide2" else "🤖 авто: параметри з лабораторії — " + lab.describe(AUTO_P) if m == "auto" else "📏 широка сітка: 20 найрухливіших монет паралельно, на кожній геометрична сітка з 4 тригер-продажів (+0.5%, +1.5%, +3.5%, +7.5%), лоти ×1.5 (≈5.5…18.7 USDT), 45 USDT на монету, тейк 0.5%, якір +3% над верхнім" if m == "wide" else "🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
+        self.say("режим: " + ("↕️ широка в обидва боки: 20 найрухливіших монет, шорт-сітка 4 стопи нижче ціни (−1/−3/−7/−15%) і лонг-сітка 4 стопи вище (+1/+3/+7/+15%), входи тригер-лімітками на пробій (мейкер, менша комісія), лоти ×1.5, тейк 0.8%, на кожну сторону повна позиція" if m == "wide2" else "🤖 авто: параметри з лабораторії — " + lab.describe(AUTO_P) if m == "auto" else "📏 широка сітка: 20 найрухливіших монет паралельно, на кожній геометрична сітка з 4 тригер-продажів (+0.5%, +1.5%, +3.5%, +7.5%), лоти ×1.5 (≈5.5…18.7 USDT), 45 USDT на монету, тейк 0.5%, якір +3% над верхнім" if m == "wide" else "🧪 комбо: сітка, скальпінг і ультра одночасно, кожна на мінімальному лоті (по 30 монет), бот веде статистику по стратегіях" if m == "combo" else "⚡⚡ ультра-тейки (1 тригер-заявка +0.5%, тейк 0.3%, до 200 монет, до 50 відкритих, від 5 USDT, захист від пампу)" if m == "ultra" else "⚡ швидкий скальпінг (3 заявки (перша, +3% і +12% далі), тейк 1.5%, без докупки, майже весь депозит, до 200 монет у тренді вниз)" if m == "fast" else "звичайна сітка (продажі тригерами, без резерву маржі, до 100 монет)"))
 
     def set_enabled(self, on):
         with self.lock:
@@ -1878,7 +1875,7 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 </style></head><body><main>
 <div style="text-align:right;margin:0 0 8px"><select id="mode" title="Режим" style="font-size:13px;padding:4px 6px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px;max-width:130px"><option value="wide">📏 Широка сітка</option><option value="wide2">↕️ Широка в обидва боки</option></select> <button id="ws" style="font-size:13px;padding:4px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px">↔️ Сітка ×2: вимк</button></div>
 <button id="b" disabled>…</button>
-<div id="pw" style="margin:6px 0"><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.5">+0.5%</option><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Тейк (нижче середньої): <select id="tp" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.3">0.3%</option><option value="0.5">0.5%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="3">3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
+<div id="pw" style="margin:6px 0"><label class="mut">Перша заявка на продаж: <select id="first" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.5">+0.5%</option><option value="1">+1%</option><option value="2">+2%</option><option value="3">+3%</option></select></label><br><label class="mut">Тейк (нижче середньої): <select id="tp" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"><option value="0.3">0.3%</option><option value="0.5">0.5%</option><option value="0.8">0.8%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="3">3%</option></select></label><br><label class="mut">Позиція на монету, USDT: <select id="pos" style="font-size:16px;padding:6px 8px;background:#232b38;color:#fff;border:1px solid #2c3340;border-radius:8px"></select></label></div>
 <button id="r" hidden>🔓 Скинути ліміт і торгувати</button>
 <p class="mut">До 20 монет · шорт-сітка з якорем (при пампі замок) · <b>можна втратити гроші</b></p>
 <div class="eq" id="eq">—</div><div class="mut" id="res"></div><div class="mut" id="hr" style="margin-top:4px"></div><div id="mini" class="card" style="margin:10px 0;text-align:left" hidden></div><div class="mut" id="lim"></div><div id="sg"></div><p class="err" id="err" role="alert"></p>
@@ -2079,8 +2076,8 @@ $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і 
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("tp").onchange=()=>{$("tp").dataset.touched="1"};
 $("first").onchange=()=>{$("first").dataset.touched="1"};
-$("ws").onclick=async()=>{$("ws").disabled=true;$("tp").value=S.wscale===2?"0.5":"0.3";$("tp").dataset.touched="1";await fetch("/api/wscale",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:S.wscale===2?1:2})});poll()};
-$("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}if($("mode").value==="wide"||$("mode").value==="wide2"){$("pos").value="45";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"],wide:["1","0.5"],wide2:["1","0.5"],auto:["1","0.5"]}[$("mode").value];
+$("ws").onclick=async()=>{$("ws").disabled=true;$("tp").value="0.8";$("tp").dataset.touched="1";await fetch("/api/wscale",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:S.wscale===2?1:2})});poll()};
+$("mode").onchange=()=>{$("mode").dataset.touched="1";if($("mode").value==="combo"){$("pos").value="5";$("pos").dataset.touched="1"}if($("mode").value==="wide"||$("mode").value==="wide2"){$("pos").value="45";$("pos").dataset.touched="1"}const d={grid:["3","3"],fast:["3","1.5"],ultra:["0.5","0.3"],combo:["3","3"],wide:["1","0.8"],wide2:["1","0.8"],auto:["1","0.5"]}[$("mode").value];
  $("first").value=d[0];$("tp").value=d[1];$("first").dataset.touched="1";$("tp").dataset.touched="1"};
 $("pos").onchange=()=>{$("pos").dataset.touched="1"};
 poll();hourLine();setInterval(hourLine,30000);setInterval(poll,3000);setInterval(more,15000);setInterval(()=>{if(tab==="test"&&$("go")&&$("go").disabled)more()},3000);
@@ -2219,6 +2216,8 @@ def main():
     if BOT.st.get("mode") in MODES:
         MODE = BOT.st["mode"]
         LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[MODE]
+    if MODE in ("wide", "wide2") and BOT.st.get("tp") in ("0.3", "0.5"):
+        BOT.st["tp"] = "0.8"                     # тейк 0.8% скрізь
     if BOT.st.get("wscale") in (1, 2):
         global WSCALE
         WSCALE = Decimal(BOT.st["wscale"])
