@@ -242,7 +242,7 @@ set_auto(AUTO_P)
 WIDE_STEP = Decimal("0.02")                     # широкая сетка (растянута ×2) геометрическая: уровни +1%, +3%, +7%, +15% (разрыв ×2: 2%, 4%, 8%)
 WIDE_LOT2 = Decimal("1.75")                     # при «Сітка ×2» лоти ростуть швидше (більший об'єм на глибоких рівнях; ×2 не виходить: перший лот <5 USDT мінімуму біржі)
 WIDE_LOT = Decimal("1.5")                       # …лоты растут ×1.5: ≈5.5, 8.3, 12.5, 18.7 USDT, всего 45 на монету (Bybit: не больше 10 условных ордеров на монету)
-WIDE_POS = 45
+WIDE_POS = 25
 WIDE_TURNOVER = 5e6
 AUTO_LOCK = False                               # False: замок ведёт человек — без авто-выхода и трейлингов; когда он закрыл одну ногу, на вторую ставится стоп LEG_STOP (5%); сигналы 🟡/🔴 остаются
 COMBO = ("grid", "fast", "ultra")               # комбо: все три стратегии одновременно, каждая на минимальном лоте
@@ -463,7 +463,12 @@ class ShortBot:
             self.save()
 
     def lot_k(self):
-        return WIDE_LOT2 if WSCALE == 2 else WIDE_LOT
+        """Ріст лотів: базовий ×1.5 (×1.75 при «Сітка ×2»), але не більше, ніж дозволяє мінімум біржі: перший лот ≥ 5.2 USDT."""
+        k = WIDE_LOT2 if WSCALE == 2 else WIDE_LOT
+        pz = POS if MODE == "wide2" or not self.both() else POS / 2
+        while k > 1 and pz / sum(k ** i for i in range(LEVELS)) < Decimal("5.2"):
+            k -= Decimal("0.05")
+        return max(k, Decimal(1))
 
     def set_wscale(self, v):
         """Кнопка «Сітка ×2»: 1 або 2; міняється тільки поки бот зупинений."""
@@ -2245,8 +2250,13 @@ def main():
         LEVELS, FIRST, TP, USE, MAX_SLOTS, PER_STEP, DCA, ANCHOR, TRIG = MODES[MODE]
     if MODE in ("wide", "wide2") and BOT.st.get("tp") not in TP_CHOICES:
         BOT.st["tp"] = "1.2"                     # мінімальний тейк 1.2%
+    global WSCALE
+    if not BOT.st.get("v25"):                    # одноразово: позиція 25 USDT і «Сітка ×2» увімкнена за замовчуванням
+        BOT.st["v25"] = True
+        BOT.st["wscale"] = 2
+        BOT.st["pos"] = 25
+        BOT.save()
     if BOT.st.get("wscale") in (1, 2):
-        global WSCALE
         WSCALE = Decimal(BOT.st["wscale"])
     if MODE in ("wide", "wide2") and BOT.st.get("first") == 0.5:
         BOT.st.pop("first", None)                # сетка растянута ×2: перша заявка +1% за замовчуванням
