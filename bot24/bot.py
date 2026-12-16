@@ -949,7 +949,9 @@ class ShortBot:
                      f"Якщо жоден не виконається ще ≈{left} хв, візьму іншу монету"]
         lk = bool(slot.get("lock") or (short and long_))
         sg = self.__dict__.get("_sg", {}).get(sym, (0, 0))[1] if lk and short and long_ else 0
-        return {"symbol": sym, "title": title, "lines": lines, "pnl": pnl, "lock": lk, "sig": sg}
+        dg = self.__dict__.get("_dg", {}).get(sym, (0, 0, ""))
+        return {"symbol": sym, "title": title, "lines": lines, "pnl": pnl, "lock": lk, "sig": sg,
+                "dump": 0 if lk else dg[1], "dtxt": dg[2] if dg[1] and not lk else ""}
 
     def trail(self, sym, pos):
         tick = self.tick_of(sym)
@@ -1042,6 +1044,24 @@ class ShortBot:
         d = {"p": pts, "oi": oiv, "cvd": cvd, "sig": {"lvl": lvl, "txt": txt}}
         c[sym] = (time.time(), d)
         return d
+
+    def dump_signal(self, sym, pos):
+        """Відкрита позиція (шорт або лонг, не замок): різко падають ціна, CVD і OI одночасно — тільки сигнал людині, нічого не закриває."""
+        if not (pos.get(SHORT) or pos.get(LONG)):
+            self.__dict__.setdefault("_dg", {}).pop(sym, None)
+            return
+        now = time.time()
+        st = self.__dict__.setdefault("_dg", {})
+        if now - st.get(sym, (0, 0, ""))[0] < 30:
+            return
+        try:
+            sg = self.lock_data(sym)["sig"]
+        except (BybitError, KeyError, ValueError, ArithmeticError, IndexError):
+            return
+        old = st.get(sym, (0, 0, ""))[1]
+        st[sym] = (now, sg["lvl"], sg["txt"])
+        if sg["lvl"] > old:
+            self.say(f"{sym}: {'🔴 РІЗКЕ ПАДІННЯ' if sg['lvl'] == 2 else '🟡 падіння починається'}: ціна, CVD і OI разом ({sg['txt']})")
 
     def lock_signal(self, sym):
         """Замок: следим за разворотом пампа и сообщаем человеку, где закрывать ногу вручную. Ничего сам не закрывает."""
@@ -1323,6 +1343,7 @@ class ShortBot:
         self.say(f"{sym}: розворот: лонг {long_['size']} по {avg}, трейлінг {FLIP_TRAIL * 100:.1f}% від максимуму, жорсткий стоп {q(stop, tick, up=True)}")
 
     def manage(self, sym, slot, orders, pos):
+        self.dump_signal(sym, pos)
         if MODE == "wide" and NO_LOCK and slot.get("flipset") and pos.get(LONG):
             mine_ = [o for o in orders if str(o.get("orderLinkId") or "").startswith(PREFIX)]
             return self.flip_long(sym, slot, pos[LONG], pos.get(SHORT), mine_)
@@ -1933,7 +1954,13 @@ function lkSvg(d){const W=600,P=70,G=6,L=4,R=4,p=d.p;if(!p||p.length<3)return"";
 async function lkLoad(sym,box){const o=LD[sym];if(o&&o.d)box.innerHTML=lkSvg(o.d)+"<div class=mut>"+o.d.sig.txt+"</div>";
  if(o&&Date.now()-o.t<15000)return;LD[sym]={t:Date.now(),d:o&&o.d};try{const d=await get("/api/lock?s="+sym);LD[sym]={t:Date.now(),d:d};box.innerHTML=lkSvg(d)+"<div class=mut>"+d.sig.txt+"</div>"}catch(e){if(!o||!o.d)box.textContent="немає даних"}}
 function beep(l){try{navigator.vibrate&&navigator.vibrate(l>1?[300,100,300,100,300]:[200])}catch(e){}try{const a=new (window.AudioContext||window.webkitAudioContext)(),n=l>1?3:1;for(let i=0;i<n;i++){const o=a.createOscillator(),g=a.createGain();o.frequency.value=l>1?880:520;o.connect(g);g.connect(a.destination);g.gain.value=.2;o.start(a.currentTime+i*.35);o.stop(a.currentTime+i*.35+.2)}}catch(e){}}
-function sigUi(){const box=$("sg");box.textContent="";const hot=S.now.filter(c=>c.lock&&c.sig>0).sort((a,b)=>b.sig-a.sig);
+const DS={};
+function dumpUi(box){const d=S.now.filter(c=>!c.lock&&c.dump>0).sort((a,b)=>b.dump-a.dump);let up=0;
+ if(d.length>=2){const k=card("🔴 Падає кілька монет: "+d.map(c=>c.symbol.replace("USDT","")).join(", "),"ціна, CVD і OI одночасно","minus",["Ринок розвертається вниз одразу по кількох відкритих монетах."]);k.style.borderColor="#ff7b86";box.append(k);if(d.length>(DS._n||0))up=2}
+ DS._n=d.length;
+ for(const c of d){const k=card((c.dump>1?"🔴 ":"🟡 ")+c.symbol,c.dump>1?"РІЗКЕ ПАДІННЯ":"падіння починається",c.dump>1?"minus":"mut",[c.dtxt]);k.style.borderColor=c.dump>1?"#ff7b86":"#e0a526";box.append(k);if((c.dump||0)>(DS[c.symbol]||0))up=Math.max(up,c.dump)}
+ for(const c of S.now)DS[c.symbol]=c.lock?0:(c.dump||0);if(up)beep(up)}
+function sigUi(){const box=$("sg");box.textContent="";dumpUi(box);const hot=S.now.filter(c=>c.lock&&c.sig>0).sort((a,b)=>b.sig-a.sig);
  for(const c of hot){const k=card((c.sig>1?"🔴 ":"🟡 ")+c.symbol,c.sig>1?"ЗАКРИВАЙ ЛОНГ":"памп слабшає",c.sig>1?"minus":"mut",[c.sig>1?"Падіння підтверджене ціною, CVD і OI одразу. Час закрити лонг-ногу вручну.":"Памп втрачає силу, чекай підтвердження."]);k.style.borderColor=c.sig>1?"#ff7b86":"#e0a526";box.append(k)}
  let up=0;for(const c of S.now){if(!c.lock)continue;const o=PS[c.symbol]||0;if((c.sig||0)>o)up=Math.max(up,c.sig);PS[c.symbol]=c.sig||0}if(up)beep(up)}
 async function get(u){const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
