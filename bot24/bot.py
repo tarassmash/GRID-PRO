@@ -2092,6 +2092,11 @@ function showLab(p,j){p.textContent="";
  if(j.applied&&j.applied.length){p.append(el("h3","Що застосовувалось"));for(const a of j.applied.slice().reverse())p.append(card(when(a.t),a.how,"",[labTxt(a.p)]))}}
 function showPump(p,j){p.textContent="";const hm=t=>new Date(t*1000).toLocaleTimeString("uk",{hour:"2-digit",minute:"2-digit"}),fx=v=>v>=1?v.toPrecision(5):v.toPrecision(4);
  p.append(card("Памп-сканер: кандидати на покупку",j.err?"помилка":"працює",j.err?"minus":"plus",[j.msg,"перевірено свічками: "+j.checked+" монет · оновлено "+(j.t?hm(j.t):"ще ні")+(j.err?" · "+j.err:"")]));
+
+ const a=j.auto;if(a){p.append(card("Автопокупка тригерами",a.on?"УВІМК":"ВИМК",a.on?"plus":"minus",["тригерів на біржі: "+a.armed+" монет (до "+a.cap+"): Buy по ринку, коли ціна піднімається на "+a.trig+"% над теперішньою, тригер сам пересувається за ціною","після спрацювання: "+a.size+" USDT, плече "+a.lev+"×, стоп −"+a.sl+"% і тейк +"+a.tp+"% стоять на біржі, закриття по ринку через "+a.hold+" хв","сьогодні: "+a.day_n+" спрацювань з "+a.max_day+" · результат "+sign(a.day_pnl)+" USDT (пауза, якщо збиток "+a.day_stop+") · одночасно до "+a.max_open+" позицій","відкрито зараз: "+(Object.keys(a.open).join(", ")||"немає")],"Тригер реагує на будь-який ріст на "+a.trig+"%, а не лише на імпульс з обсягом: обсяг заздалегідь перевірити неможливо. Правила не перевірені на історії. Ризик на угоду близько "+(a.size*a.sl/100).toFixed(2)+" USDT плюс проковзування ринкового ордера. Якщо ринок піде вгору разом, спрацює кілька монет одразу, їх кількість обмежує вільна маржа."));
+  p.append(labBtn(a.on?"Вимкнути автопокупку і зняти тригери":"Увімкнути автопокупку: тригери на "+a.cap+" монетах по "+a.size+" USDT",async()=>{if(!a.on&&!confirm("Увімкнути автопокупку? Бот виставить купівельні тригери на до "+a.cap+" монетах і сам купуватиме по "+a.size+" USDT, коли ціна монети піднімається на "+a.trig+"%."))return;await fetch("/api/pump/auto",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!a.on})});more()}));
+  if(a.tries.length){p.append(el("h3","Останні рішення автопокупки"));for(const t of a.tries)p.append(card(t.sym,hm(t.t),"",[t.text]))}
+  if(a.trades.length){p.append(el("h3","Закриті автопозиції"));for(const t of a.trades)p.append(card(t.sym,sign(t.pnl,3),tone(t.pnl),[hm(t.t)]))}}
  p.append(el("h3","Сигнали зараз"));
  if(!j.now.length)p.append(el("p","Зараз немає монет, що відповідають усім умовам.","mut"));
  for(const s of j.now)p.append(card(s.sym+(s.held?" ⚠ у бота шорт":""),"+"+s.imp.toFixed(1)+"%","plus",["ціна "+fx(s.price)+" · обсяг ×"+s.vol_x.toFixed(1)+" · пробив максимум 2 год на "+s.brk.toFixed(1)+"%","до імпульсу була тиша: розмах "+s.quiet.toFixed(1)+"% за годину · від мінімуму 2 год уже +"+s.ext.toFixed(0)+"%","стоп під низом імпульсу: "+fx(s.stop)+" (ризик "+s.risk.toFixed(1)+"%)"],s.held?"Бот тримає шорт по цій монеті, а вона якраз пампиться. Перевірте позицію.":"Це сигнал, а не гарантія: памп може одразу відкотитись."));
@@ -2216,6 +2221,15 @@ class Handler(BaseHTTPRequestHandler):
                 if 0 <= body["apply"] < len(top):
                     LAB.apply(top[body["apply"]]["p"], "вручну")
             return self._send(200, LAB.status())
+        if self.path == "/api/pump/auto" and (self.headers.get("Content-Type") or "").startswith("application/json"):
+            n = int(self.headers.get("Content-Length") or 0)
+            on = json.loads(self.rfile.read(n) or b"{}").get("on") is True
+            if not (SCAN and SCAN.buy):
+                return self._send(400, {"error": "автопокупка недоступна: сканер не запущено або немає ключів Bybit"})
+            SCAN.buy.set_on(on)
+            with SCAN.lock:
+                SCAN.save()
+            return self._send(200, SCAN.status())
         if self.path == "/api/wscale" and (self.headers.get("Content-Type") or "").startswith("application/json"):
             n = int(self.headers.get("Content-Length") or 0)
             BOT.set_wscale(json.loads(self.rfile.read(n) or b"{}").get("v"))
@@ -2292,7 +2306,9 @@ def main():
     if ON_SERVER:
         threading.Timer(10, BOT.hours_report).start()
         global LAB, SCAN
-        SCAN = pumpscan.Scanner(BOT.pub, lambda: list(BOT.st.get("slots", {})), os.path.join(DATA_DIR, "pumpscan.json"))
+        held = lambda: list(BOT.st.get("slots", {}))
+        mk = (lambda st: pumpscan.AutoBuy(BOT.api, BOT.instruments, BOT.say, held, st, lambda: STOP_ALL)) if KEY and SECRET else None
+        SCAN = pumpscan.Scanner(BOT.pub, held, os.path.join(DATA_DIR, "pumpscan.json"), mk)
         threading.Thread(target=SCAN.run, daemon=True).start()
         LAB = None          # лаборатория отключена (файл lab.py остался, не запускается)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # ордера и тейки остаются на бирже

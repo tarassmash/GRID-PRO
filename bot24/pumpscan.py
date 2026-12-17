@@ -8,7 +8,9 @@ import json
 import os
 import threading
 import time
+import uuid
 from collections import deque
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
 
 TF = "5"                      # таймфрейм свічок, хвилин
 PERIOD = 30                   # секунд між скануваннями
@@ -77,9 +79,346 @@ def evaluate(c, r=RULES):
             "stop": stop, "risk": (cl / stop - 1) * 100, "quiet": rng * 100, "ext": ext * 100}, ""
 
 
+def q(x, step, up=False):
+    return (Decimal(x) / step).to_integral_value(rounding=ROUND_UP if up else ROUND_DOWN) * step
+
+
+class AutoBuy:
+    """Автопокупка тригерами. За замовчуванням ВИМКНЕНА: вмикається кнопкою на вкладці «Памп».
+
+    На максимум ліквідних монет заздалегідь стоїть умовний ордер: Buy по ринку, коли ціна піднялась на TRIG_PCT
+    вище за теперішню (тригер за останньою ціною). Біржа купує сама, без нашого запиту, стоп і тейк прикріплені до
+    ордера. Тригер, від якого ціна відійшла більше ніж на REARM_DRIFT%, переставляється. Умовний ордер маржі не
+    займає, її перевіряють лише коли він спрацьовує, тож рахунок обмежує, скільки позицій відкриється одночасно.
+    Чужі ордери і позиції (бот, вручну) не чіпаємо: наші ордери мають orderLinkId, що починається з «pump»."""
+    SIZE = Decimal("25")          # розмір позиції, USDT (із плечем)
+    LEV = 5                       # плече
+    MAX_ARMED = 150               # скільки монет тримаємо під тригером (знижується само, якщо біржа відмовляє)
+    TRIG_PCT = Decimal("4.0")     # тригер над ціною, %
+    SL_PCT = Decimal("3.0")       # стоп нижче тригера, %
+    TP_PCT = Decimal("4.5")       # тейк вище тригера, %
+    REARM_DRIFT = 1.0             # переставляємо тригер, коли ціна відійшла від бази на 1% і більше
+    QUIET_1H = 0.03               # беремо монети, що за годину рухались не більше ніж на 3%
+    MIN_TURNOVER = 500_000        # обіг за 24 год, USDT
+    PER_CYCLE = 25                # не більше стільки нових/оновлених ордерів за прохід (не гальмуємо бота)
+    SYNC = 60                     # як часто звіряємось з біржею, сек
+    MAX_OPEN = 3                  # одночасно відкритих автопозицій; досягли — усі тригери знімаємо
+    MAX_DAY = 10                  # спрацювань за добу (UTC)
+    DAY_STOP = -5.0               # збиток за добу, після якого пауза до кінця доби, USDT
+    HOLD_MIN = 60                 # хвилин, після яких позицію закриваємо по ринку
+    COOL = 1800                   # після спрацювання монету не озброюємо 30 хв
+    MIN_FREE = 8.0                # вільної маржі менше — тригери не тримаємо, USDT
+
+    def __init__(self, api, instruments, say, held, state, blocked=lambda: False):
+        self.api, self.instruments, self.say, self.held, self.blocked = api, instruments, say, held, blocked
+        self.st = state
+        for k, v in (("on", False), ("armed", {}), ("open", {}), ("day", ""), ("day_n", 0), ("day_pnl", 0.0),
+                     ("trades", []), ("tries", []), ("lev", []), ("cool", {})):
+            self.st.setdefault(k, v)
+        self.lock = threading.Lock()          # стан для статусу
+        self.work = threading.Lock()          # одна операція з біржею за раз
+        self.cap = self.MAX_ARMED
+        self.bad = {}                         # монета: до якого часу пропускаємо після помилки біржі
+        self.synced = 0
+
+    # ---------- керування ----------
+    def set_on(self, v):
+        with self.lock:
+            self.st["on"] = bool(v)
+        self.say("🚀 автопокупка тригерами: " + ("УВІМКНЕНО, до %d монет, %s USDT на позицію" % (self.MAX_ARMED, self.SIZE) if v else "вимкнено, знімаю тригери"))
+        if not v:
+            threading.Thread(target=self.disarm_all, daemon=True).start()
+
+    def _today(self):
+        d = time.strftime("%Y-%m-%d", time.gmtime())
+        if self.st["day"] != d:
+            self.st.update(day=d, day_n=0, day_pnl=0.0)
+
+    def _try(self, sym, text):
+        with self.lock:
+            self.st["tries"] = ([{"t": int(time.time()), "sym": sym, "text": text}] + self.st["tries"])[:15]
+        self.say("🚀 %s: %s" % (sym, text))
+        return text
+
+    # ---------- біржа ----------
+    def _pages(self, path, params):
+        out, cursor = [], ""
+        while True:
+            p = dict(params, limit=200 if "position" in path else 50)
+            if cursor:
+                p["cursor"] = cursor
+            r = self.api._req("GET", path, p, True)
+            out += r.get("list", [])
+            cursor = r.get("nextPageCursor") or ""
+            if not cursor or not r.get("list"):
+                return out
+
+    def _state(self):
+        """Позиції і ордери всього рахунку: (позиції {sym: pos}, наші тригери {sym: order}, монети з чужими ордерами)."""
+        pos = {p["symbol"]: p for p in self._pages("/v5/position/list", {"category": "linear", "settleCoin": "USDT"})
+               if Decimal(p.get("size") or "0") > 0}
+        mine, other = {}, set()
+        for o in self._pages("/v5/order/realtime", {"category": "linear", "settleCoin": "USDT"}):
+            if str(o.get("orderLinkId") or "").startswith("pump"):
+                if o.get("orderStatus") in ("Untriggered", "New"):
+                    mine[o["symbol"]] = o
+            else:
+                other.add(o["symbol"])
+        return pos, mine, other
+
+    def _cancel(self, sym, oid):
+        try:
+            self.api._req("POST", "/v5/order/cancel", {"category": "linear", "symbol": sym, "orderId": oid}, True)
+        except Exception as e:
+            if "110001" not in str(e) and "not exist" not in str(e).lower():     # «ордера вже немає» — нормально
+                raise
+
+    def disarm_all(self):
+        """Зняти всі НАШІ тригери (за orderLinkId), чужі ордери не чіпаємо."""
+        with self.work:
+            n = 0
+            try:
+                _, mine, _ = self._state()
+                for sym, o in mine.items():
+                    self._cancel(sym, o["orderId"])
+                    n += 1
+            except Exception as e:
+                self.say("🚀 не вдалося зняти тригери: %s" % str(e)[:120])
+                return
+            with self.lock:
+                self.st["armed"] = {}
+            self.say("🚀 тригери зняті: %d" % n)
+
+    # ---------- ордер ----------
+    def _plan(self, sym, last, inst):
+        lot, tick = inst["lotSizeFilter"], Decimal(inst["priceFilter"]["tickSize"])
+        step, minq = Decimal(lot["qtyStep"]), Decimal(lot.get("minOrderQty") or "0")
+        minnot = Decimal(lot.get("minNotionalValue") or "5")
+        trig = q(last * (1 + self.TRIG_PCT / 100), tick, up=True)
+        if trig <= last:
+            return None
+        qty = q(self.SIZE / trig, step)
+        if qty < minq or qty * trig < minnot:
+            qty = max(minq, q(minnot / trig, step, up=True))
+            if qty * trig > self.SIZE * Decimal("1.5"):
+                return None                                  # мінімальний лот надто дорогий
+        sl = q(trig * (1 - self.SL_PCT / 100), tick)
+        tp = q(trig * (1 + self.TP_PCT / 100), tick, up=True)
+        if sl <= 0:
+            return None
+        return trig, qty, sl, tp
+
+    def _arm(self, sym, last, inst):
+        plan = self._plan(sym, last, inst)
+        if not plan:
+            self.bad[sym] = time.time() + 6 * 3600
+            return False
+        trig, qty, sl, tp = plan
+        if sym not in self.st["lev"]:
+            lev = min(Decimal(self.LEV), Decimal(inst["leverageFilter"]["maxLeverage"]))
+            try:
+                self.api._req("POST", "/v5/position/set-leverage", {"category": "linear", "symbol": sym,
+                              "buyLeverage": format(lev, "f"), "sellLeverage": format(lev, "f")}, True)
+            except Exception as e:
+                if "110043" not in str(e):
+                    raise
+            self.st["lev"] = (self.st["lev"] + [sym])[-600:]
+        body = {"category": "linear", "symbol": sym, "side": "Buy", "orderType": "Market", "qty": str(qty),
+                "triggerPrice": str(trig), "triggerDirection": 1, "triggerBy": "LastPrice", "positionIdx": 0,
+                "takeProfit": str(tp), "stopLoss": str(sl), "tpslMode": "Full", "tpTriggerBy": "MarkPrice",
+                "slTriggerBy": "MarkPrice", "orderLinkId": "pump" + uuid.uuid4().hex[:20]}
+        r = self.api._req("POST", "/v5/order/create", body, True)
+        with self.lock:
+            self.st["armed"][sym] = {"oid": r.get("orderId", ""), "base": float(last), "trig": str(trig), "t": int(time.time())}
+        return True
+
+    def _rearm(self, sym, last, inst, oid):
+        plan = self._plan(sym, last, inst)
+        if not plan:
+            self._cancel(sym, oid)
+            with self.lock:
+                self.st["armed"].pop(sym, None)
+            return False
+        trig, qty, sl, tp = plan
+        self.api._req("POST", "/v5/order/amend", {"category": "linear", "symbol": sym, "orderId": oid, "qty": str(qty),
+                      "triggerPrice": str(trig), "takeProfit": str(tp), "stopLoss": str(sl)}, True)
+        with self.lock:
+            self.st["armed"][sym].update(base=float(last), trig=str(trig), t=int(time.time()))
+        return True
+
+    # ---------- головний прохід ----------
+    def tick(self, tickers, now):
+        """Викликається сканером після кожного перегляду тикерів."""
+        if not self.st["on"] and not self.st["armed"] and not self.st["open"]:
+            return
+        if not self.work.acquire(blocking=False):
+            return
+        try:
+            self._tick(tickers, now)
+        except Exception as e:
+            self.say("🚀 помилка проходу автопокупки: %s" % str(e)[:150])
+        finally:
+            self.work.release()
+
+    def _tick(self, tickers, now):
+        self._today()
+        if now - self.synced < self.SYNC and self.st["on"]:
+            return
+        self.synced = now
+        pos, mine, other = self._state()
+        # 1. що спрацювало: тригера немає, а позиція є
+        for sym in list(self.st["armed"]):
+            if sym not in mine:
+                p = pos.get(sym)
+                with self.lock:
+                    self.st["armed"].pop(sym, None)
+                if p and p.get("side") == "Buy":
+                    self._opened(sym, p, now)
+        for sym, o in mine.items():                               # тригери, яких ми не пам'ятаємо (після збою стану)
+            if sym not in self.st["armed"]:
+                with self.lock:
+                    self.st["armed"][sym] = {"oid": o["orderId"], "base": 0.0, "trig": o.get("triggerPrice", ""), "t": int(now)}
+        self._manage(pos, now)
+        # 2. ліміти
+        stop = None
+        if not self.st["on"]:
+            stop = "вимкнено"
+        elif self.blocked():
+            stop = "бот зупинено (STOP_ALL)"
+        elif self.st["day_pnl"] <= self.DAY_STOP:
+            stop = "збиток за добу %.2f USDT, пауза до кінця доби" % self.st["day_pnl"]
+        elif len(self.st["open"]) >= self.MAX_OPEN:
+            stop = "вже відкрито %d автопозицій" % len(self.st["open"])
+        elif self.st["day_n"] >= self.MAX_DAY:
+            stop = "за добу вже %d спрацювань" % self.st["day_n"]
+        else:
+            try:
+                if float(self.api.balances().get("_margin") or 0) < self.MIN_FREE:
+                    stop = "вільної маржі менше %.0f USDT" % self.MIN_FREE
+            except Exception:
+                pass
+        if stop:
+            if mine:
+                self.say("🚀 тригери знімаю: %s" % stop)
+                for sym, o in mine.items():
+                    self._cancel(sym, o["orderId"])
+                with self.lock:
+                    self.st["armed"] = {}
+            return
+        # 3. кого озброювати
+        inst, held = self.instruments(), set(self.held())
+        want = []
+        for t in tickers:
+            sym = t.get("symbol", "")
+            try:
+                last, h1 = float(t["lastPrice"]), float(t.get("prevPrice1h") or 0)
+                if (sym in inst and sym not in held and sym not in pos and sym not in other
+                        and float(t.get("turnover24h") or 0) >= self.MIN_TURNOVER and last > 0 and h1 > 0
+                        and abs(last / h1 - 1) <= self.QUIET_1H
+                        and self.st["cool"].get(sym, 0) < now and self.bad.get(sym, 0) < now):
+                    want.append((float(t["turnover24h"]), sym, Decimal(t["lastPrice"])))
+            except (ValueError, KeyError):
+                pass
+        want.sort(reverse=True)
+        want = want[:self.cap]
+        keep = {sym for _, sym, _ in want}
+        px = {sym: last for _, sym, last in want}
+        placed = moved = cancelled = errors = 0
+        for sym, o in list(mine.items()):                           # монета вибула зі списку (рух, обіг, позиція, бот): знімаємо
+            if sym not in keep:
+                try:
+                    self._cancel(sym, o["orderId"])
+                    cancelled += 1
+                    with self.lock:
+                        self.st["armed"].pop(sym, None)
+                except Exception:
+                    errors += 1
+        budget = self.PER_CYCLE
+        for _, sym, last in want:
+            if budget <= 0:
+                break
+            a = self.st["armed"].get(sym)
+            try:
+                if a and sym in mine:
+                    base = a.get("base") or 0
+                    if base <= 0 or abs(float(last) / base - 1) * 100 >= self.REARM_DRIFT:
+                        budget -= 1
+                        moved += self._rearm(sym, last, inst[sym], mine[sym]["orderId"])
+                elif len(self.st["armed"]) < self.cap:
+                    budget -= 1
+                    placed += self._arm(sym, last, inst[sym])
+            except Exception as e:
+                errors += 1
+                self.bad[sym] = now + 1800
+                if "110009" in str(e) or "number of stop orders" in str(e).lower() or "maximum allowable" in str(e).lower():
+                    self.cap = max(1, len(self.st["armed"]))
+                    self.say("🚀 біржа більше не приймає умовні ордери: ліміт тригерів тепер %d (%s)" % (self.cap, str(e)[:80]))
+                    break
+                if errors <= 3:
+                    self.say("🚀 %s: тригер не виставлено: %s" % (sym, str(e)[:100]))
+        if placed or moved or cancelled:
+            self.say("🚀 тригери: нових %d, переставлено %d, знято %d; на біржі %d з %d" % (placed, moved, cancelled, len(self.st["armed"]), len(keep)))
+
+    def _opened(self, sym, p, now):
+        with self.lock:
+            self.st["day_n"] += 1
+            self.st["cool"][sym] = now + self.COOL
+            self.st["open"][sym] = {"t": int(now), "entry": p.get("avgPrice"), "qty": p["size"]}
+        if Decimal(p.get("stopLoss") or "0") <= 0:                  # стоп не прикріпився: без нього не тримаємо
+            try:
+                entry = Decimal(p["avgPrice"])
+                self.api._req("POST", "/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": 0,
+                              "tpslMode": "Full", "stopLoss": str(entry * (1 - self.SL_PCT / 100)),
+                              "takeProfit": str(entry * (1 + self.TP_PCT / 100)), "slTriggerBy": "MarkPrice", "tpTriggerBy": "MarkPrice"}, True)
+            except Exception:
+                self._close(sym, p["size"])
+                return self._try(sym, "тригер спрацював, але стоп не виставився: позицію закрито по ринку")
+        self._try(sym, "тригер спрацював: куплено %s по %s (≈%.1f USDT), стоп %s, тейк %s" % (
+            p["size"], p.get("avgPrice"), float(Decimal(p["size"]) * Decimal(p.get("avgPrice") or 0)),
+            p.get("stopLoss") or "?", p.get("takeProfit") or "?"))
+
+    def _close(self, sym, size):
+        self.api._req("POST", "/v5/order/create", {"category": "linear", "symbol": sym, "side": "Sell", "orderType": "Market",
+                      "qty": str(size), "reduceOnly": True, "positionIdx": 0,
+                      "orderLinkId": "pump" + uuid.uuid4().hex[:20]}, True)
+
+    def _manage(self, pos, now):
+        """Позиція закрилась по стопу/тейку: записуємо результат. Тримали довше HOLD_MIN: закриваємо по ринку."""
+        for sym, o in list(self.st["open"].items()):
+            try:
+                p = pos.get(sym)
+                if p and p.get("side") != "Buy":
+                    p = None                                        # не наша
+                if p and now - o["t"] > self.HOLD_MIN * 60:
+                    self._close(sym, p["size"])
+                    self.say("🚀 %s: тримали понад %d хв, закрито по ринку" % (sym, self.HOLD_MIN))
+                    continue
+                if p:
+                    continue
+                rows = self.api._req("GET", "/v5/position/closed-pnl", {"category": "linear", "symbol": sym, "limit": 5}, True).get("list", [])
+                pnl = sum(float(r.get("closedPnl") or 0) for r in rows if int(r.get("createdTime") or 0) >= (o["t"] - 5) * 1000)
+                with self.lock:
+                    self.st["open"].pop(sym, None)
+                    self.st["day_pnl"] += pnl
+                    self.st["trades"] = (self.st["trades"] + [{"t": int(now), "sym": sym, "pnl": round(pnl, 4)}])[-50:]
+                self.say("🚀 %s: автопозицію закрито, результат %+.4f USDT (за добу %+.2f)" % (sym, pnl, self.st["day_pnl"]))
+            except Exception as e:
+                self.say("🚀 %s: не вдалося перевірити позицію: %s" % (sym, str(e)[:100]))
+
+    def status(self):
+        self._today()
+        with self.lock:
+            return {"on": self.st["on"], "size": float(self.SIZE), "lev": self.LEV, "armed": len(self.st["armed"]), "cap": self.cap,
+                    "trig": float(self.TRIG_PCT), "sl": float(self.SL_PCT), "tp": float(self.TP_PCT), "open": dict(self.st["open"]),
+                    "day_n": self.st["day_n"], "day_pnl": round(self.st["day_pnl"], 3), "max_day": self.MAX_DAY,
+                    "max_open": self.MAX_OPEN, "day_stop": self.DAY_STOP, "hold": self.HOLD_MIN,
+                    "tries": list(self.st["tries"]), "trades": list(self.st["trades"][-10:])[::-1]}
+
+
 class Scanner:
-    def __init__(self, pub, held, path):
+    def __init__(self, pub, held, path, make_buyer=None):
         self.pub, self.held, self.path = pub, held, path
+        self.auto_state, self.buy = {}, None
         self.lock = threading.Lock()
         self.snaps = deque()                               # (час, {монета: ціна}) приблизно за 20 хв
         self.now, self.watch, self.hist = [], [], []
@@ -87,9 +426,13 @@ class Scanner:
         self.last_sig = {}
         try:
             with open(path) as f:
-                self.hist = json.load(f).get("hist", [])[-KEEP:]
+                saved = json.load(f)
+            self.hist = saved.get("hist", [])[-KEEP:]
+            self.auto_state = saved.get("auto") or {}
         except (OSError, ValueError, AttributeError):
             pass
+        if make_buyer:
+            self.buy = make_buyer(self.auto_state)
         for s in self.hist:
             self.last_sig[s["sym"]] = max(self.last_sig.get(s["sym"], 0), s["t"])
 
@@ -97,7 +440,7 @@ class Scanner:
         tmp = self.path + ".tmp"
         try:
             with open(tmp, "w") as f:
-                json.dump({"hist": self.hist[-KEEP:]}, f)
+                json.dump({"hist": self.hist[-KEEP:], "auto": self.auto_state}, f)
             os.replace(tmp, self.path)
         except OSError:
             pass
@@ -147,10 +490,12 @@ class Scanner:
             else:
                 watch.append({"sym": s, "why": why, "held": s in held})
         sigs.sort(key=lambda x: -x["vol_x"] * x["imp"])
+        fresh = []
         with self.lock:
             for x in sigs:
                 if now - self.last_sig.get(x["sym"], 0) >= COOLDOWN:
                     self.last_sig[x["sym"]] = now
+                    fresh.append(x)
                     self.hist.append({"sym": x["sym"], "t": int(now), "price": x["price"], "imp": x["imp"],
                                       "vol_x": x["vol_x"], "stop": x["stop"], "max": 0.0, "min": 0.0, "r": {}})
             self.track(prices, now)
@@ -158,6 +503,10 @@ class Scanner:
             self.now, self.watch = sigs, watch[:12]
             self.t, self.checked, self.err = int(now), len(cands), ""
             self.save()
+        if self.buy:                                        # тригери на біржі: окремо від сигналів, поза блокуванням статусу
+            self.buy.tick(tickers, now)
+            with self.lock:
+                self.save()
 
     def track(self, prices, now):
         """Що зробила ціна після кожного сигналу: найбільший плюс і мінус, результат через 15/30/60 хв."""
@@ -192,4 +541,4 @@ class Scanner:
         with self.lock:
             return {"on": True, "t": self.t, "checked": self.checked, "err": self.err,
                     "now": self.now, "watch": self.watch, "hist": self.hist[::-1][:40],
-                    "stats": self.stats(), "rules": RULES, "msg": "Шукає різкий імпульс вгору з великим обсягом після тиші на 5-хв свічках. Тільки показує, ордерів не ставить."}
+                    "stats": self.stats(), "rules": RULES, "auto": self.buy.status() if self.buy else None, "msg": "Шукає різкий імпульс вгору з великим обсягом після тиші на 5-хв свічках. Тільки показує, ордерів не ставить."}
