@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import backtest
 import lab
+import pumpscan
 
 ON_SERVER = bool(os.environ.get("PORT") or os.environ.get("RAILWAY_ENVIRONMENT"))
 PORT = int(os.environ.get("PORT") or 8765)
@@ -231,6 +232,7 @@ MODES["wide2"] = MODES["wide"]     # «Широка в обидва боки»: 
 MODE = "wide"
 AUTO_P = {"levels": 3, "first": 1.0, "step": 1.0, "tp": 1.2, "soft": 2.5, "hold": 35, "emerg": 7.5, "trail": None, "pump": 3.0, "entry": "pullback"}   # параметри режиму «Авто»: їх підбирає лабораторія (вкладка «Лаб»)
 LAB = None
+SCAN = None
 
 
 def set_auto(p):
@@ -1911,8 +1913,8 @@ h3{text-align:left;font-size:15px;margin:16px 0 4px}.why{color:#8b93a1;margin-to
 <p>3. На 10% вище верхнього продажу стоїть якір. Якщо ціна дійшла до нього, купується лонг і виходить замок. Бот його не закриває, виходьте вручну. Якщо закриєте одну сторону, на другу бот поставить стоп 3% від ціни; замки стоять окремо і не займають 20 робочих місць, але гроші в них зайняті.</p>
 <p>4. Якщо рахунок за добу впав на 50%, знімається і закривається все на рахунку, бот вимикається.</p>
 </details>
-<nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-pnl">Дохід</button><button id="t-hist">Угоди 24 год</button><button id="t-test" style="display:none">Перевірка</button><button id="t-lab" style="display:none">🧪 Лаб</button></nav>
-<section id="p-now"></section><section id="p-log" hidden></section><section id="p-pnl" hidden></section><section id="p-hist" hidden></section><section id="p-test" hidden></section><section id="p-lab" hidden></section>
+<nav><button id="t-now" class="sel">Зараз</button><button id="t-log">Журнал</button><button id="t-pnl">Дохід</button><button id="t-hist">Угоди 24 год</button><button id="t-test" style="display:none">Перевірка</button><button id="t-lab" style="display:none">🧪 Лаб</button><button id="t-pump">🚀 Памп</button></nav>
+<section id="p-now"></section><section id="p-log" hidden></section><section id="p-pnl" hidden></section><section id="p-hist" hidden></section><section id="p-test" hidden></section><section id="p-lab" hidden></section><section id="p-pump" hidden></section>
 </main><script>
 const $=i=>document.getElementById(i);let S=null,tab="now";const OPEN=new Set(),LD={},PS={},SN={grid:"🟦 Сітка",fast:"⚡ Скальпінг",ultra:"⚡⚡ Ультра"},SI={grid:"🟦",fast:"⚡",ultra:"⚡⚡"};
 function statsCard(){const st=S&&S.stats||[];if(!st.some(x=>x.all.n||x.open))return null;const rk=[...st].sort((a,b)=>b.d.pnl-a.d.pnl),best=rk[0].d.n?rk[0].s:"",c=el("div",undefined,"card");c.append(el("div","Стратегії: хто заробляє краще","head"));
@@ -2088,10 +2090,22 @@ function showLab(p,j){p.textContent="";
  if(!j.top.length)p.append(el("p","Ще перебираю, перші результати за кілька хвилин.","mut"));
  j.top.forEach((r,i)=>{const c=card("№"+(i+1),sign(r.m.va.pnl)+"%",tone(r.m.va.pnl),[labTxt(r.p),labM(r.m)]);c.append(labBtn("Віддати режиму Авто",()=>{if(confirm("Поставити ці параметри в режим Авто?"))labPost({apply:i})}));p.append(c)});
  if(j.applied&&j.applied.length){p.append(el("h3","Що застосовувалось"));for(const a of j.applied.slice().reverse())p.append(card(when(a.t),a.how,"",[labTxt(a.p)]))}}
+function showPump(p,j){p.textContent="";const hm=t=>new Date(t*1000).toLocaleTimeString("uk",{hour:"2-digit",minute:"2-digit"}),fx=v=>v>=1?v.toPrecision(5):v.toPrecision(4);
+ p.append(card("Памп-сканер: кандидати на покупку",j.err?"помилка":"працює",j.err?"minus":"plus",[j.msg,"перевірено свічками: "+j.checked+" монет · оновлено "+(j.t?hm(j.t):"ще ні")+(j.err?" · "+j.err:"")]));
+ p.append(el("h3","Сигнали зараз"));
+ if(!j.now.length)p.append(el("p","Зараз немає монет, що відповідають усім умовам.","mut"));
+ for(const s of j.now)p.append(card(s.sym+(s.held?" ⚠ у бота шорт":""),"+"+s.imp.toFixed(1)+"%","plus",["ціна "+fx(s.price)+" · обсяг ×"+s.vol_x.toFixed(1)+" · пробив максимум 2 год на "+s.brk.toFixed(1)+"%","до імпульсу була тиша: розмах "+s.quiet.toFixed(1)+"% за годину · від мінімуму 2 год уже +"+s.ext.toFixed(0)+"%","стоп під низом імпульсу: "+fx(s.stop)+" (ризик "+s.risk.toFixed(1)+"%)"],s.held?"Бот тримає шорт по цій монеті, а вона якраз пампиться. Перевірте позицію.":"Це сигнал, а не гарантія: памп може одразу відкотитись."));
+ const st=j.stats;if(st){const ln=[];for(const m of ["15","30","60"]){const x=st[m];ln.push("через "+m+" хв: "+(x.n?"середнє "+sign(x.avg)+"%, у плюсі "+x.up+" з "+x.n:"ще немає даних"))}
+  p.append(el("h3","Що було після сигналів"));p.append(card("Облік точності","","",ln,"Рахується з моменту запуску сканера по реальних сигналах. Чим більше сигналів, тим більше цьому можна вірити."))}
+ if(j.watch&&j.watch.length){p.append(el("h3","Рухаються, але умов не виконано"));for(const w of j.watch)p.append(card(w.sym+(w.held?" ⚠ у бота шорт":""),"","",[w.why]))}
+ if(j.hist&&j.hist.length){p.append(el("h3","Історія сигналів"));for(const e of j.hist){const r=e.r||{},ln=["ціна входу "+fx(e.price)+" · обсяг ×"+e.vol_x.toFixed(1)];
+  ln.push("далі: макс "+sign(e.max)+"% · мін "+sign(e.min)+"%"+(r["15"]!==undefined?" · 15 хв "+sign(r["15"])+"%":"")+(r["30"]!==undefined?" · 30 хв "+sign(r["30"])+"%":"")+(r["60"]!==undefined?" · 60 хв "+sign(r["60"])+"%":""));
+  p.append(card(e.sym+" · "+hm(e.t),"+"+e.imp.toFixed(1)+"%","plus",ln))}}}
 async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name);
  try{
   if(name==="test"){showTest(p,await get("/api/backtest"))}
   else if(name==="lab"){showLab(p,await get("/api/lab"))}
+  else if(name==="pump"){showPump(p,await get("/api/pump"))}
   else if(name==="pnl"){showPnl(p,await get("/api/history"))}
   else if(name==="log"){const j=await get("/api/log");p.textContent="";
    if(!j.log.length)p.append(el("p","Записів ще немає. Журнал ведеться з цього оновлення; раніші угоди дивіться на вкладці «Угоди».","mut"));
@@ -2102,7 +2116,8 @@ async function more(){const name=tab;if(name==="now")return;const p=$("p-"+name)
      "За даними Bybit по всьому рахунку, включно з іншими ботами та ручними угодами."));
    for(const t of h.trades)p.append(card(t.symbol+" · "+t.side,sign(t.pnl,3),tone(t.pnl),[when(t.t)+" · кількість "+t.qty,"вхід "+t.entry+" → вихід "+t.exit]))}
  }catch(e){p.textContent="";p.append(el("p","не вдалося завантажити: "+e.message,"err"))}}
-const TABS=["now","log","pnl","hist","test","lab"];for(const name of TABS)$("t-"+name).onclick=()=>{tab=name;for(const n of TABS){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
+setInterval(()=>{if(tab==="pump")more()},15000);
+const TABS=["now","log","pnl","hist","test","lab","pump"];for(const name of TABS)$("t-"+name).onclick=()=>{tab=name;for(const n of TABS){$("p-"+n).hidden=n!==name;$("t-"+n).className=n===name?"sel":""}more()};
 $("b").onclick=async()=>{$("b").disabled=true;await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!S.enabled,pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
 $("r").onclick=async()=>{if(!confirm("Скинути денний ліміт і знову торгувати? Можна втратити ще 50% і більше."))return;
  await fetch("/api/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pos:+$("pos").value,mode:$("mode").value,first:+$("first").value,tp:$("tp").value})});poll()};
@@ -2158,6 +2173,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"log": BOT.log[:500]})
         if self.path == "/api/backtest":
             return self._send(200, BOT.test)
+        if self.path == "/api/pump":
+            return self._send(200, SCAN.status() if SCAN else {"on": False, "t": 0, "checked": 0, "err": "", "now": [], "watch": [], "hist": [], "stats": None, "msg": "сканер працює тільки на сервері"})
         if self.path == "/api/lab":
             return self._send(200, LAB.status() if LAB else {"msg": "лабораторія працює тільки на сервері", "top": [], "applied": [], "live": {"p": AUTO_P, "m": None}})
         if self.path.startswith("/api/lock?s="):
@@ -2274,7 +2291,9 @@ def main():
         threading.Timer(30, BOT.start_test).start()
     if ON_SERVER:
         threading.Timer(10, BOT.hours_report).start()
-        global LAB
+        global LAB, SCAN
+        SCAN = pumpscan.Scanner(BOT.pub, lambda: list(BOT.st.get("slots", {})), os.path.join(DATA_DIR, "pumpscan.json"))
+        threading.Thread(target=SCAN.run, daemon=True).start()
         LAB = None          # лаборатория отключена (файл lab.py остался, не запускается)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # ордера и тейки остаются на бирже
     print(f"шорт-бот: порт {PORT}, увімкнено: {BOT.st['enabled']}", flush=True)
