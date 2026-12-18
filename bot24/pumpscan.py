@@ -87,8 +87,8 @@ class AutoBuy:
     """Автопокупка тригерами. За замовчуванням ВИМКНЕНА: вмикається кнопкою на вкладці «Памп».
 
     На максимум ліквідних монет заздалегідь стоїть умовний ордер: Buy по ринку, коли ціна піднялась на TRIG_PCT
-    вище за теперішню (тригер за останньою ціною). Біржа купує сама, без нашого запиту, стоп і тейк прикріплені до
-    ордера. Тригер, від якого ціна відійшла більше ніж на REARM_DRIFT%, переставляється. Умовний ордер маржі не
+    вище за теперішню (тригер за останньою ціною). Біржа купує сама, без нашого запиту, стоп прикріплений до ордера;
+    щойно позиція з'явилась, замість тейку вмикаємо трейлінг-стоп (активація на +10% від входу). Тригер, від якого ціна відійшла більше ніж на REARM_DRIFT%, переставляється. Умовний ордер маржі не
     займає, її перевіряють лише коли він спрацьовує, тож рахунок обмежує, скільки позицій відкриється одночасно.
     Чужі ордери і позиції (бот, вручну) не чіпаємо: наші ордери мають orderLinkId, що починається з «pump»."""
     SIZE = Decimal("25")          # розмір позиції, USDT (із плечем)
@@ -96,16 +96,17 @@ class AutoBuy:
     MAX_ARMED = 150               # скільки монет тримаємо під тригером (знижується само, якщо біржа відмовляє)
     TRIG_PCT = Decimal("4.0")     # тригер над ціною, %
     SL_PCT = Decimal("3.0")       # стоп нижче тригера, %
-    TP_PCT = Decimal("4.5")       # тейк вище тригера, %
+    ACT_PCT = Decimal("10.0")     # від входу +10%: «тейк»-рівень, на якому вмикається трейлінг (замість фіксованого тейку)
+    TRAIL_PCT = Decimal("3.0")    # трейлінг-стоп іде за піком на відстані 3% від входу
     REARM_DRIFT = 1.0             # переставляємо тригер, коли ціна відійшла від бази на 1% і більше
     QUIET_1H = 0.03               # беремо монети, що за годину рухались не більше ніж на 3%
     MIN_TURNOVER = 500_000        # обіг за 24 год, USDT
     PER_CYCLE = 25                # не більше стільки нових/оновлених ордерів за прохід (не гальмуємо бота)
-    SYNC = 60                     # як часто звіряємось з біржею, сек
+    SYNC = 20                     # як часто звіряємось з біржею, сек
     MAX_OPEN = 3                  # одночасно відкритих автопозицій; досягли — усі тригери знімаємо
     MAX_DAY = 10                  # спрацювань за добу (UTC)
     DAY_STOP = -5.0               # збиток за добу, після якого пауза до кінця доби, USDT
-    HOLD_MIN = 60                 # хвилин, після яких позицію закриваємо по ринку
+    HOLD_MIN = 240                # хвилин, після яких позицію все одно закриваємо по ринку (страховка)
     COOL = 1800                   # після спрацювання монету не озброюємо 30 хв
     MIN_FREE = 8.0                # вільної маржі менше — тригери не тримаємо, USDT
 
@@ -203,17 +204,16 @@ class AutoBuy:
             if qty * trig > self.SIZE * Decimal("1.5"):
                 return None                                  # мінімальний лот надто дорогий
         sl = q(trig * (1 - self.SL_PCT / 100), tick)
-        tp = q(trig * (1 + self.TP_PCT / 100), tick, up=True)
         if sl <= 0:
             return None
-        return trig, qty, sl, tp
+        return trig, qty, sl
 
     def _arm(self, sym, last, inst):
         plan = self._plan(sym, last, inst)
         if not plan:
             self.bad[sym] = time.time() + 6 * 3600
             return False
-        trig, qty, sl, tp = plan
+        trig, qty, sl = plan
         if sym not in self.st["lev"]:
             lev = min(Decimal(self.LEV), Decimal(inst["leverageFilter"]["maxLeverage"]))
             try:
@@ -225,8 +225,7 @@ class AutoBuy:
             self.st["lev"] = (self.st["lev"] + [sym])[-600:]
         body = {"category": "linear", "symbol": sym, "side": "Buy", "orderType": "Market", "qty": str(qty),
                 "triggerPrice": str(trig), "triggerDirection": 1, "triggerBy": "LastPrice", "positionIdx": 0,
-                "takeProfit": str(tp), "stopLoss": str(sl), "tpslMode": "Full", "tpTriggerBy": "MarkPrice",
-                "slTriggerBy": "MarkPrice", "orderLinkId": "pump" + uuid.uuid4().hex[:20]}
+                "stopLoss": str(sl), "tpslMode": "Full", "slTriggerBy": "MarkPrice", "orderLinkId": "pump" + uuid.uuid4().hex[:20]}
         r = self.api._req("POST", "/v5/order/create", body, True)
         with self.lock:
             self.st["armed"][sym] = {"oid": r.get("orderId", ""), "base": float(last), "trig": str(trig), "t": int(time.time())}
@@ -239,9 +238,9 @@ class AutoBuy:
             with self.lock:
                 self.st["armed"].pop(sym, None)
             return False
-        trig, qty, sl, tp = plan
+        trig, qty, sl = plan
         self.api._req("POST", "/v5/order/amend", {"category": "linear", "symbol": sym, "orderId": oid, "qty": str(qty),
-                      "triggerPrice": str(trig), "takeProfit": str(tp), "stopLoss": str(sl)}, True)
+                      "triggerPrice": str(trig), "stopLoss": str(sl)}, True)
         with self.lock:
             self.st["armed"][sym].update(base=float(last), trig=str(trig), t=int(time.time()))
         return True
@@ -359,23 +358,49 @@ class AutoBuy:
         if placed or moved or cancelled:
             self.say("🚀 тригери: нових %d, переставлено %d, знято %d; на біржі %d з %d" % (placed, moved, cancelled, len(self.st["armed"]), len(keep)))
 
+    def _protect(self, sym, p):
+        """Після спрацювання тригера: стоп лишається, а замість фіксованого тейку вмикаємо трейлінг-стоп,
+        який активується на +ACT_PCT% від входу і далі йде за піком на TRAIL_PCT%. Повертає опис, чи None, якщо захисту нема."""
+        tick = Decimal(self.instruments()[sym]["priceFilter"]["tickSize"])
+        entry = Decimal(p["avgPrice"])
+        mark = Decimal(p.get("markPrice") or entry)
+        sl_now = Decimal(p.get("stopLoss") or "0")
+        sl = sl_now if sl_now > 0 else q(entry * (1 - self.SL_PCT / 100), tick)
+        act = q(entry * (1 + self.ACT_PCT / 100), tick, up=True)
+        dist = max(q(entry * self.TRAIL_PCT / 100, tick, up=True), tick)
+        base = {"category": "linear", "symbol": sym, "positionIdx": 0, "tpslMode": "Full", "stopLoss": str(sl), "slTriggerBy": "MarkPrice"}
+        trail = dict(base, takeProfit="0", trailingStop=str(dist), activePrice=str(act))
+        if mark >= act:
+            del trail["activePrice"]                     # ціна вже вище +10%: трейлінг вмикається одразу
+        try:
+            self.api._req("POST", "/v5/position/trading-stop", trail, True)
+            return "стоп %s, трейлінг %s від піку, вмикається на %s" % (sl, dist, "зараз" if mark >= act else act)
+        except Exception as e:
+            err = str(e)[:80]
+        try:                                             # біржа не прийняла трейлінг разом зі стопом: фіксований тейк +10%
+            self.api._req("POST", "/v5/position/trading-stop", dict(base, takeProfit=str(act), tpTriggerBy="MarkPrice"), True)
+            return "трейлінг не прийнято (%s), стоп %s і фіксований тейк %s" % (err, sl, act)
+        except Exception:
+            pass
+        if sl_now > 0:
+            return "трейлінг не прийнято (%s), лишився лише стоп %s" % (err, sl_now)
+        return None
+
     def _opened(self, sym, p, now):
         with self.lock:
             self.st["day_n"] += 1
             self.st["cool"][sym] = now + self.COOL
             self.st["open"][sym] = {"t": int(now), "entry": p.get("avgPrice"), "qty": p["size"]}
-        if Decimal(p.get("stopLoss") or "0") <= 0:                  # стоп не прикріпився: без нього не тримаємо
-            try:
-                entry = Decimal(p["avgPrice"])
-                self.api._req("POST", "/v5/position/trading-stop", {"category": "linear", "symbol": sym, "positionIdx": 0,
-                              "tpslMode": "Full", "stopLoss": str(entry * (1 - self.SL_PCT / 100)),
-                              "takeProfit": str(entry * (1 + self.TP_PCT / 100)), "slTriggerBy": "MarkPrice", "tpTriggerBy": "MarkPrice"}, True)
-            except Exception:
-                self._close(sym, p["size"])
-                return self._try(sym, "тригер спрацював, але стоп не виставився: позицію закрито по ринку")
-        self._try(sym, "тригер спрацював: куплено %s по %s (≈%.1f USDT), стоп %s, тейк %s" % (
-            p["size"], p.get("avgPrice"), float(Decimal(p["size"]) * Decimal(p.get("avgPrice") or 0)),
-            p.get("stopLoss") or "?", p.get("takeProfit") or "?"))
+        try:
+            how = self._protect(sym, p)
+        except Exception as e:
+            how = None
+            self.say("🚀 %s: помилка захисту позиції: %s" % (sym, str(e)[:100]))
+        if how is None:                                   # без стопу не тримаємо
+            self._close(sym, p["size"])
+            return self._try(sym, "тригер спрацював, але стоп не виставився: позицію закрито по ринку")
+        self._try(sym, "тригер спрацював: куплено %s по %s (≈%.1f USDT); %s" % (
+            p["size"], p.get("avgPrice"), float(Decimal(p["size"]) * Decimal(p.get("avgPrice") or 0)), how))
 
     def _close(self, sym, size):
         self.api._req("POST", "/v5/order/create", {"category": "linear", "symbol": sym, "side": "Sell", "orderType": "Market",
@@ -409,7 +434,7 @@ class AutoBuy:
         self._today()
         with self.lock:
             return {"on": self.st["on"], "size": float(self.SIZE), "lev": self.LEV, "armed": len(self.st["armed"]), "cap": self.cap,
-                    "trig": float(self.TRIG_PCT), "sl": float(self.SL_PCT), "tp": float(self.TP_PCT), "open": dict(self.st["open"]),
+                    "trig": float(self.TRIG_PCT), "sl": float(self.SL_PCT), "act": float(self.ACT_PCT), "trail": float(self.TRAIL_PCT), "open": dict(self.st["open"]),
                     "day_n": self.st["day_n"], "day_pnl": round(self.st["day_pnl"], 3), "max_day": self.MAX_DAY,
                     "max_open": self.MAX_OPEN, "day_stop": self.DAY_STOP, "hold": self.HOLD_MIN,
                     "tries": list(self.st["tries"]), "trades": list(self.st["trades"][-10:])[::-1]}
